@@ -1,39 +1,70 @@
-# kilnix
+# Kilnix
 
-#### 介绍
-{**以下是 Gitee 平台说明，您可以替换此简介**
-Gitee 是 OSCHINA 推出的基于 Git 的代码托管平台（同时支持 SVN）。专为开发者提供稳定、高效、安全的云端软件开发协作平台
-无论是个人、团队、或是企业，都能够用 Gitee 实现代码托管、项目管理、协作开发。企业项目请看 [https://gitee.com/enterprises](https://gitee.com/enterprises)}
+> **把想法，烧制成可上线的软件产品。**
 
-#### 软件架构
-软件架构说明
+Kilnix 是一个面向开发者的 **AI 代码工坊**。你描述想做什么，Kilnix 会为你
+锻造出一个**完整、可运行、可维护**的工程——而不是一段跑不起来的 Demo。
+每个文件都能改，每一层都能审查，产出的是一个你能直接接手、持续迭代的真实 Git 仓库。
 
+## 为什么是 Kilnix
 
-#### 安装教程
+- **结构化，而非变魔术** —— 先把一句话需求变成可编辑的 PRD + 数据模型，再动代码。
+- **分层清晰，而非一团乱麻** —— 严格生成 `handler → service → dao` 三层，符合 gofmt。
+- **能跑，而非看着像** —— 隔离沙箱编译，编译不过自动修复（最多 2 轮）。
+- **属于你，而非黑盒** —— 标准 Go + Vue3 工程，Git 仓库交付，无锁定。
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+## 目录结构
 
-#### 使用说明
+```
+kilnix/
+├── cmd/kilnix/main.go        # 入口
+├── internal/cli/             # 子命令实现
+│   ├── root.go
+│   ├── new.go
+│   ├── build.go
+│   ├── deploy.go
+│   ├── doctor.go
+│   └── version.go
+├── go.mod
+├── Makefile
+├── README.md
+└── .gitignore
+```
 
-1.  xxxx
-2.  xxxx
-3.  xxxx
+## 安装
 
-#### 参与贡献
+```bash
+go install github.com/kilnix/kilnix@latest
+```
 
-1.  Fork 本仓库
-2.  新建 Feat_xxx 分支
-3.  提交代码
-4.  新建 Pull Request
+## 快速开始
 
+```bash
+kilnix new my-app      # 1. 描述应用 → 生成 kilnix.yaml
+kilnix build           # 2. 分层生成 + 沙箱编译 + 自动修复
+kilnix deploy          # 3. 产出部署产物
+```
 
-#### 特技
+## 命令
 
-1.  使用 Readme\_XXX.md 来支持不同的语言，例如 Readme\_en.md, Readme\_zh.md
-2.  Gitee 官方博客 [blog.gitee.com](https://blog.gitee.com)
-3.  你可以 [https://gitee.com/explore](https://gitee.com/explore) 这个地址来了解 Gitee 上的优秀开源项目
-4.  [GVP](https://gitee.com/gvp) 全称是 Gitee 最有价值开源项目，是综合评定出的优秀开源项目
-5.  Gitee 官方提供的使用手册 [https://gitee.com/help](https://gitee.com/help)
-6.  Gitee 封面人物是一档用来展示 Gitee 会员风采的栏目 [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+| 命令 | 作用 |
+|---|---|
+| `kilnix new <name>` | 新建项目：问答 → PRD + 数据模型 |
+| `kilnix build` | 分层生成、沙箱编译、自动修复 |
+| `kilnix deploy` | 产出可部署产物 |
+| `kilnix doctor` | 检查环境、沙箱、API Key |
+| `kilnix version` | 打印版本 |
+
+## 本地开发
+
+```bash
+go mod tidy
+go run ./cmd/kilnix --help
+make build
+```
+
+> 国内网络若拉不到依赖，先设代理：`go env -w GOPROXY=https://goproxy.cn,direct`
+
+## 许可证
+
+MIT © Kilnix contributors
