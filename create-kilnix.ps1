@@ -73,7 +73,7 @@ func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "kilnix",
 		Short:         "Kilnix — 把想法烧制成可上线的软件产品",
-		Long:          "Kilnix 是一个面向开发者的 AI 代码工坊。需求进，可维护的 Go+Vue3 工程出。\n\n不是一次性 Demo 生成器：每个文件可改、每一层可审查。",
+		Long:          "Kilnix 是一个面向开发者的 AI 软件工坊。需求进，可维护的 Go+Vue3 工程出。\n\n不是一次性 Demo 生成器：每个文件可改、每一层可审查。",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -276,7 +276,7 @@ Write-File "README.md" @'
 
 > **把想法，烧制成可上线的软件产品。**
 
-Kilnix 是一个面向开发者的 **AI 代码工坊**。你描述想做什么，Kilnix 会为你
+Kilnix 是一个面向开发者的 **AI 软件工坊**。你描述想做什么，Kilnix 会为你
 锻造出一个**完整、可运行、可维护**的工程——而不是一段跑不起来的 Demo。
 每个文件都能改，每一层都能审查，产出的是一个你能直接接手、持续迭代的真实 Git 仓库。
 
