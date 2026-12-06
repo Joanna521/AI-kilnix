@@ -13,6 +13,7 @@ import (
 	"github.com/kilnix/kilnix/internal/gitops"
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/repo"
+	"github.com/kilnix/kilnix/internal/safepath"
 )
 
 // Service 项目服务。
@@ -139,6 +140,11 @@ func (s *Service) Create(req CreateRequest) (*model.Project, error) {
 	if req.Name == "" {
 		return nil, fmt.Errorf("项目名不能为空")
 	}
+	cleanName, err := safepath.CleanProjectName(req.Name)
+	if err != nil {
+		return nil, err
+	}
+	req.Name = cleanName
 	req.AppType = NormalizeAppType(req.AppType)
 	if req.TechStack == "" {
 		req.TechStack = DefaultTechStack(req.AppType)
@@ -156,7 +162,10 @@ func (s *Service) Create(req CreateRequest) (*model.Project, error) {
 		return nil, fmt.Errorf("创建 workspace 失败: %w", err)
 	}
 
-	gitPath := filepath.Join(s.WorkspaceRoot, fmt.Sprintf("%d_%s", req.UserID, req.Name))
+	gitPath, err := safepath.ProjectDir(s.WorkspaceRoot, req.UserID, req.Name)
+	if err != nil {
+		return nil, err
+	}
 	// 避免重复创建
 	if _, err := os.Stat(gitPath); err == nil {
 		return nil, fmt.Errorf("项目目录已存在: %s", gitPath)
@@ -211,6 +220,8 @@ apis: []
 		LastCommitHash: commitHash,
 	}
 	if err := repo.CreateProject(p); err != nil {
+		// DB 写入失败时清理刚创建的 Git 目录，避免留下孤儿项目。
+		_ = os.RemoveAll(gitPath)
 		return nil, fmt.Errorf("写 DB 失败: %w", err)
 	}
 
@@ -306,6 +317,10 @@ func (s *Service) Delete(id uint) error {
 	p, err := repo.GetProject(id)
 	if err != nil {
 		return err
+	}
+	// 防御：即使 DB 中的路径被篡改，也只允许删除 workspace 内的目录。
+	if err := safepath.EnsureWithin(s.WorkspaceRoot, p.GitPath); err != nil {
+		return fmt.Errorf("拒绝删除工作区外的目录: %w", err)
 	}
 	if err := repo.DeleteProject(id); err != nil {
 		return err

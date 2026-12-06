@@ -317,7 +317,7 @@
           <div v-if="evolving" class="flex gap-2">
             <div class="px-3 py-2 rounded-lg text-sm bg-slate-800/80 border border-slate-700 flex items-center gap-2">
               <Loader2 class="w-3.5 h-3.5 animate-spin text-indigo-400" />
-              <span class="text-slate-400">Kilnix 演进中...</span>
+              <span class="text-slate-400">{{ elapsedText }}</span>
             </div>
           </div>
         </div>
@@ -355,7 +355,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, computed, ref, watch, nextTick } from 'vue'
+import { onMounted, onUnmounted, computed, ref, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ArrowLeft, Globe, History, RefreshCw, GitCommit, FileQuestion,
@@ -669,6 +669,29 @@ const messages = ref<Msg[]>([])
 const instruction = ref('')
 const triggerType = ref('maintain')
 const evolving = ref(false)
+const elapsed = ref(0)
+let elapsedTimer: number | undefined
+
+const elapsedText = computed(() => {
+  const total = elapsed.value
+  const time = total < 60 ? `${total}s` : `${Math.floor(total / 60)}m${total % 60}s`
+  return `Kilnix 演进中... ${time}（复杂需求可能需要几分钟）`
+})
+
+function startElapsed() {
+  elapsed.value = 0
+  stopElapsed()
+  elapsedTimer = window.setInterval(() => { elapsed.value += 1 }, 1000)
+}
+
+function stopElapsed() {
+  if (elapsedTimer !== undefined) {
+    window.clearInterval(elapsedTimer)
+    elapsedTimer = undefined
+  }
+}
+
+onUnmounted(stopElapsed)
 
 const quickPrompts = [
   '给博客加评论功能',
@@ -683,6 +706,7 @@ async function send() {
   messages.value.push({ role: 'user', content: text })
   instruction.value = ''
   evolving.value = true
+  startElapsed()
   try {
     const evo = await store.evolve(text, triggerType.value)
     messages.value.push({
@@ -694,6 +718,7 @@ async function send() {
     messages.value.push({ role: 'assistant', content: '❌ 演进失败: ' + e.message })
   } finally {
     evolving.value = false
+    stopElapsed()
   }
 }
 

@@ -37,8 +37,13 @@ export const useAppStore = defineStore('app', {
     },
 
     async openProject(id: number) {
-      this.current = await api.getProject(id)
-      this.evolutions = await api.listEvolutions(id)
+      // 并行拉取项目与演进历史，减少一次串行往返。
+      const [project, evolutions] = await Promise.all([
+        api.getProject(id),
+        api.listEvolutions(id)
+      ])
+      this.current = project
+      this.evolutions = evolutions
     },
 
     async refreshCurrent() {

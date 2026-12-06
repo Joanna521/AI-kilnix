@@ -10,6 +10,7 @@ import (
 	"github.com/kilnix/kilnix/internal/gitops"
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/repo"
+	"github.com/kilnix/kilnix/internal/safepath"
 )
 
 // ImportFromGitRequest 从远端仓库导入的参数。
@@ -35,7 +36,15 @@ func (s *Service) ImportFromGit(req ImportFromGitRequest) (*model.Project, error
 	if targetName == "" {
 		targetName = gitops.InferDirFromURL(req.URL)
 	}
-	gitPath := filepath.Join(s.WorkspaceRoot, fmt.Sprintf("%d_%s", req.UserID, targetName))
+	cleanName, err := safepath.CleanProjectName(targetName)
+	if err != nil {
+		return nil, err
+	}
+	targetName = cleanName
+	gitPath, err := safepath.ProjectDir(s.WorkspaceRoot, req.UserID, targetName)
+	if err != nil {
+		return nil, err
+	}
 
 	// 解析凭据：请求体 > 平台环境变量 > 通用环境变量
 	platform := gitops.ProviderFromURL(req.URL)

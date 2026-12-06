@@ -1,6 +1,9 @@
 package llm
 
-import "os"
+import (
+	"os"
+	"strconv"
+)
 
 // Config LLM 配置。服务启动时从环境变量读取，也可通过 -llm-api-key 等 flag 覆盖。
 type Config struct {
@@ -20,17 +23,21 @@ type Config struct {
 	Model string
 	// Temperature 0~1，代码生成建议 0.2
 	Temperature float32
+	// MaxTokens 单次响应的最大 token 数，0 表示由服务端默认
+	MaxTokens int
 	// TimeoutSec HTTP 超时秒数
 	TimeoutSec int
 }
 
 // DefaultConfig 从环境变量读取默认配置。
 // 支持的环境变量（KILNIX_ 前缀优先级最高，其次厂商标准变量）：
-//   KILNIX_LLM_PROVIDER    - 提供商 (dashscope | deepseek | ollama | zhipu | openai)
-//   KILNIX_LLM_API_KEY     - API Key（兜底读厂商变量，如 DASHSCOPE_API_KEY / DEEPSEEK_API_KEY）
-//   KILNIX_LLM_BASE_URL    - 端点
-//   KILNIX_LLM_MODEL       - 模型名
-//   KILNIX_LLM_TIMEOUT     - 超时秒（默认 120）
+//
+//	KILNIX_LLM_PROVIDER    - 提供商 (dashscope | deepseek | ollama | zhipu | openai)
+//	KILNIX_LLM_API_KEY     - API Key（兜底读厂商变量，如 DASHSCOPE_API_KEY / DEEPSEEK_API_KEY）
+//	KILNIX_LLM_BASE_URL    - 端点
+//	KILNIX_LLM_MODEL       - 模型名
+//	KILNIX_LLM_MAX_TOKENS  - 单次响应最大 token 数（默认 8192）
+//	KILNIX_LLM_TIMEOUT     - 单次请求超时秒（默认 300）
 func DefaultConfig() Config {
 	provider := env("KILNIX_LLM_PROVIDER", "auto")
 	model := env("KILNIX_LLM_MODEL", "")
@@ -48,7 +55,8 @@ func DefaultConfig() Config {
 		BaseURL:     baseURL,
 		Model:       model,
 		Temperature: 0.2,
-		TimeoutSec:  300, // 大模型 (qwen4-35b-a3b) 单文件生成可能需要 2-5 分钟
+		MaxTokens:   envInt("KILNIX_LLM_MAX_TOKENS", 8192),
+		TimeoutSec:  envInt("KILNIX_LLM_TIMEOUT", 300), // 大模型单文件生成可能需要 2-5 分钟
 	}
 
 	// 自动识别 provider：如果用户填了厂商 Key 但没显式设 KILNIX_LLM_PROVIDER
@@ -144,4 +152,16 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func envInt(key string, def int) int {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return def
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return def
+	}
+	return value
 }

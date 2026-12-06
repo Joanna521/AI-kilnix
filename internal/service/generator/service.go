@@ -8,16 +8,19 @@ package generator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kilnix/kilnix/internal/gitops"
 	"github.com/kilnix/kilnix/internal/llm"
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/repo"
+	"github.com/kilnix/kilnix/internal/safepath"
 	projectsvc "github.com/kilnix/kilnix/internal/service/project"
 )
 
@@ -26,11 +29,31 @@ type Service struct {
 	ProjectService *projectsvc.Service
 	LLM            llm.Client // 可以为 nil（未配置时自动走模板）
 	LLMModel       string     // 记录模型名，写入 Evolution
+
+	// 同一项目的演进串行执行，避免并发写同一 Git 工作区导致仓库损坏。
+	lockMu sync.Mutex
+	locks  map[uint]*sync.Mutex
 }
 
 // New 创建生成器服务。llmCli 可以传 nil 表示不用 LLM。
 func New(ps *projectsvc.Service, llmCli llm.Client, llmModel string) *Service {
-	return &Service{ProjectService: ps, LLM: llmCli, LLMModel: llmModel}
+	return &Service{ProjectService: ps, LLM: llmCli, LLMModel: llmModel, locks: make(map[uint]*sync.Mutex)}
+}
+
+// lockProject 获取项目级互斥锁，返回解锁函数。
+func (s *Service) lockProject(projectID uint) func() {
+	s.lockMu.Lock()
+	if s.locks == nil {
+		s.locks = make(map[uint]*sync.Mutex)
+	}
+	mu := s.locks[projectID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.locks[projectID] = mu
+	}
+	s.lockMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // EvolveRequest 演进请求。
@@ -42,12 +65,25 @@ type EvolveRequest struct {
 
 // Evolve 核心演进入口。自动选择策略并 commit。
 func (s *Service) Evolve(req EvolveRequest) (*model.Evolution, error) {
+	req.Instruction = strings.TrimSpace(req.Instruction)
 	if req.Instruction == "" {
 		return nil, fmt.Errorf("指令不能为空")
 	}
-	if req.TriggerType == "" {
-		req.TriggerType = "maintain"
+	if n := len([]rune(req.Instruction)); n > 8000 {
+		return nil, fmt.Errorf("指令过长（%d 字符，最多 8000 字符）", n)
 	}
+	switch req.TriggerType {
+	case "":
+		req.TriggerType = "maintain"
+	case "create", "maintain", "fix", "refactor":
+		// 合法类型
+	default:
+		return nil, fmt.Errorf("未知的演进类型: %s", req.TriggerType)
+	}
+
+	// 同一项目的演进串行执行，避免并发写坏 Git 工作区。
+	unlock := s.lockProject(req.ProjectID)
+	defer unlock()
 
 	p, err := s.ProjectService.Get(req.ProjectID)
 	if err != nil {
@@ -55,19 +91,32 @@ func (s *Service) Evolve(req EvolveRequest) (*model.Evolution, error) {
 	}
 	parentHash, _ := gitops.HeadCommitHash(p.GitPath)
 
+	// 标记为生成中，前端可以展示状态。
+	p.Status = "generating"
+	_ = repo.UpdateProject(p)
+
 	// 1. 尝试 LLM（Plan → 逐文件）
 	var changedStr string
 	var llmUsed bool
 	if s.LLM != nil {
 		changedStr, llmUsed, err = s.evolveWithLLM(p, req)
 		if err != nil {
-			// LLM 失败 → 自动 fallback
+			// LLM 失败 → 自动 fallback 模板
 			fmt.Printf("⚠️  LLM 演进失败，fallback 模板: %v\n", err)
-			changedStr, _ = s.generateScaffold(p)
+			llmUsed = false
+			changedStr, err = s.generateScaffold(p)
+			if err != nil {
+				s.markBroken(p)
+				return nil, fmt.Errorf("生成失败: %w", err)
+			}
 		}
 	} else {
 		// 2. 模板兜底
-		changedStr, _ = s.generateScaffold(p)
+		changedStr, err = s.generateScaffold(p)
+		if err != nil {
+			s.markBroken(p)
+			return nil, fmt.Errorf("模板生成失败: %w", err)
+		}
 	}
 
 	// 3. commit
@@ -76,6 +125,7 @@ func (s *Service) Evolve(req EvolveRequest) (*model.Evolution, error) {
 		All:     true,
 	})
 	if err != nil {
+		s.markBroken(p)
 		return nil, fmt.Errorf("commit 失败: %w", err)
 	}
 
@@ -189,11 +239,23 @@ func (s *Service) llmSingleShot(ctx context.Context, p *model.Project, req Evolv
 	return s.applyPatches(p, patch)
 }
 
+// markBroken 记录项目状态，便于前端提示。
+func (s *Service) markBroken(p *model.Project) {
+	p.Status = "broken"
+	_ = repo.UpdateProject(p)
+}
+
 // generateOneFile 生成单个文件的完整内容并落盘。
 func (s *Service) generateOneFile(ctx context.Context, p *model.Project, req EvolveRequest, path, action string) error {
+	full, err := safepath.ResolveWithin(p.GitPath, path)
+	if err != nil {
+		return fmt.Errorf("非法文件路径 %q: %w", path, err)
+	}
 	if action == "delete" {
-		full := filepath.Join(p.GitPath, path)
-		return os.Remove(full)
+		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 
 	// 相关文件片段（维护模式下）
@@ -218,9 +280,11 @@ func (s *Service) generateOneFile(ctx context.Context, p *model.Project, req Evo
 	if len(patch.Files) == 0 {
 		return fmt.Errorf("LLM 返回空 files")
 	}
+	if strings.TrimSpace(patch.Files[0].Content) == "" {
+		return fmt.Errorf("LLM 返回的文件内容为空")
+	}
 
-	// 把返回的文件落盘
-	full := filepath.Join(p.GitPath, path)
+	// 把返回的内容写入计划中的安全路径；AI 返回的 path 仅用于校验，不直接采信。
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
@@ -230,20 +294,32 @@ func (s *Service) generateOneFile(ctx context.Context, p *model.Project, req Evo
 // applyPatches 把 LLM 返回的 PatchResponse 批量落盘。
 func (s *Service) applyPatches(p *model.Project, patch llm.PatchResponse) (string, bool, error) {
 	var files []string
+	var errs []error
 	for _, f := range patch.Files {
-		full := filepath.Join(p.GitPath, f.Path)
+		full, err := safepath.ResolveWithin(p.GitPath, f.Path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", f.Path, err))
+			continue
+		}
 		switch f.Action {
 		case "delete":
-			os.Remove(full)
+			if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("%s: %w", f.Path, err))
+			}
 		default:
 			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", f.Path, err))
 				continue
 			}
 			if err := os.WriteFile(full, []byte(f.Content), 0o644); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", f.Path, err))
 				continue
 			}
 			files = append(files, f.Path)
 		}
+	}
+	if len(files) == 0 && len(patch.Files) > 0 {
+		return "", false, fmt.Errorf("所有文件写入失败: %w", errors.Join(errs...))
 	}
 	return marshalFiles(files), true, nil
 }
@@ -341,7 +417,10 @@ func (s *Service) readRelated(p *model.Project, targetPath string) string {
 		if rel == targetPath {
 			continue
 		}
-		full := filepath.Join(p.GitPath, rel)
+		full, err := safepath.ResolveWithin(p.GitPath, rel)
+		if err != nil {
+			continue
+		}
 		data, err := os.ReadFile(full)
 		if err == nil {
 			related = append(related, fmt.Sprintf("## %s\n```\n%s\n```\n", rel, truncate(string(data), 1500)))

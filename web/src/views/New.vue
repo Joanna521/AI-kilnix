@@ -436,6 +436,11 @@
         </div>
       </div>
 
+      <div v-if="submitError" class="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+        <span>⚠️</span>
+        <span>{{ submitError }}</span>
+      </div>
+
       <div class="flex gap-3">
         <button type="button" class="btn-secondary" @click="step = 1">上一步</button>
         <button type="submit" class="btn-primary flex-1 justify-center text-base py-3" :disabled="submitting">
@@ -521,6 +526,7 @@ const suggestErr = ref('')
 const suggestions = ref<ProjectSuggestion[]>([])
 const selectedSuggestion = ref(-1)
 const submitting = ref(false)
+const submitError = ref('')
 
 const form = reactive({
   name: '',
@@ -887,6 +893,7 @@ function skipSuggest() {
 async function submit() {
   submitting.value = true
   try {
+    submitError.value = ''
     const features = form.features.map(f => f.trim()).filter(Boolean)
     const description = features.length > 0
       ? `${form.description.trim()}\n\n核心功能：\n${features.map(f => `- ${f}`).join('\n')}`
@@ -920,7 +927,7 @@ async function submit() {
     const p = await store.createProject(body)
     router.push({ name: 'project', params: { id: p.id } })
   } catch (e: any) {
-    alert('创建失败: ' + e.message)
+    submitError.value = '创建失败: ' + e.message
   } finally {
     submitting.value = false
   }

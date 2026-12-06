@@ -48,16 +48,29 @@ func (h *GitHandler) Import(c *gin.Context) {
 		Branch:   body.Branch,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, p)
 }
 
+// parseID 解析路径中的项目 ID。
+func parseID(c *gin.Context) (uint, bool) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
+		return 0, false
+	}
+	return uint(id), true
+}
+
 // AddRemote 给项目加 remote（或覆盖）
 // POST /api/v1/projects/:id/remotes
 func (h *GitHandler) AddRemote(c *gin.Context) {
-	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
 	var body struct {
 		Name string `json:"name" binding:"required"`
 		URL  string `json:"url" binding:"required"`
@@ -66,13 +79,13 @@ func (h *GitHandler) AddRemote(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	p, err := h.ProjectSvc.Get(uint(id))
+	p, err := h.ProjectSvc.Get(id)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	if err := gitops.AddRemote(p.GitPath, body.Name, body.URL); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
@@ -81,15 +94,18 @@ func (h *GitHandler) AddRemote(c *gin.Context) {
 // ListRemotes 列出项目所有 remote
 // GET /api/v1/projects/:id/remotes
 func (h *GitHandler) ListRemotes(c *gin.Context) {
-	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	p, err := h.ProjectSvc.Get(uint(id))
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	p, err := h.ProjectSvc.Get(id)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	remotes, err := gitops.ListRemotes(p.GitPath)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, remotes)
@@ -100,7 +116,10 @@ func (h *GitHandler) ListRemotes(c *gin.Context) {
 // body: { "remote": "origin", "username": "...", "token": "..." }
 // username / token 留空时自动回退到用户环境变量。
 func (h *GitHandler) Push(c *gin.Context) {
-	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
 	var body struct {
 		Remote   string `json:"remote"`
 		Username string `json:"username"`
@@ -110,9 +129,9 @@ func (h *GitHandler) Push(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	p, err := h.ProjectSvc.Get(uint(id))
+	p, err := h.ProjectSvc.Get(id)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	if body.Remote == "" {
@@ -144,7 +163,7 @@ func (h *GitHandler) Push(c *gin.Context) {
 		Username: cred.Username,
 		Token:    cred.Token,
 	}); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	// 刷新 LastCommitHash
@@ -164,15 +183,18 @@ func (h *GitHandler) Credentials(c *gin.Context) {
 // CurrentBranch 返回当前分支
 // GET /api/v1/projects/:id/branch
 func (h *GitHandler) CurrentBranch(c *gin.Context) {
-	id, _ := strconv.ParseUint(c.Param("id"), 10, 64)
-	p, err := h.ProjectSvc.Get(uint(id))
+	id, ok := parseID(c)
+	if !ok {
+		return
+	}
+	p, err := h.ProjectSvc.Get(id)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	branch, err := gitops.CurrentBranch(p.GitPath)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"branch": branch})

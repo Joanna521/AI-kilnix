@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/kilnix/kilnix/internal/model"
+	"github.com/kilnix/kilnix/internal/safepath"
 	projectsvc "github.com/kilnix/kilnix/internal/service/project"
 )
 
@@ -23,8 +24,8 @@ func NewProjectHandler(svc *projectsvc.Service) *ProjectHandler {
 // POST /api/v1/projects
 func (h *ProjectHandler) Create(c *gin.Context) {
 	var body struct {
-		Name        string           `json:"name" binding:"required"`
-		Description string           `json:"description"`
+		Name        string           `json:"name" binding:"required,max=128"`
+		Description string           `json:"description" binding:"max=512"`
 		AppType     string           `json:"app_type"`
 		TechStack   string           `json:"tech_stack"`
 		Frontend    string           `json:"frontend"`
@@ -46,6 +47,11 @@ func (h *ProjectHandler) Create(c *gin.Context) {
 	if body.UserID == 0 {
 		body.UserID = 1
 	}
+	// 提前校验项目名，避免把非法路径当成服务器错误。
+	if _, err := safepath.CleanProjectName(body.Name); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 
 	p, err := h.Svc.Create(projectsvc.CreateRequest{
 		UserID:         body.UserID,
@@ -64,7 +70,7 @@ func (h *ProjectHandler) Create(c *gin.Context) {
 		RemoteToken:    body.RemoteToken,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, p)
@@ -79,7 +85,7 @@ func (h *ProjectHandler) List(c *gin.Context) {
 	}
 	list, err := h.Svc.List(uint(userID))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, list)
@@ -110,7 +116,7 @@ func (h *ProjectHandler) Delete(c *gin.Context) {
 		return
 	}
 	if err := h.Svc.Delete(uint(id)); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})

@@ -55,6 +55,31 @@ kilnix deploy          # 3. 产出部署产物
 | `kilnix doctor` | 检查环境、沙箱、API Key |
 | `kilnix version` | 打印版本 |
 
+## Web 界面
+
+```bash
+cd web && npm install && npm run build && cd ..
+go run ./cmd/server -db ./data/kilnix.db -workspace ./workspace -web ./web/dist
+# 打开 http://localhost:8080
+```
+
+服务端支持优雅关闭、请求体大小限制、`/health` 健康检查（含数据库状态）与静态资源安全路径校验。
+
+## 配置（环境变量）
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `KILNIX_LLM_PROVIDER` | `auto` | `dashscope` / `deepseek` / `openai` / `ollama` / `zhipu` |
+| `KILNIX_LLM_API_KEY` | 空 | 也兼容各厂商标准变量（如 `DASHSCOPE_API_KEY`） |
+| `KILNIX_LLM_BASE_URL` | 按厂商 | OpenAI 兼容端点 |
+| `KILNIX_LLM_MODEL` | 按厂商 | 模型名 |
+| `KILNIX_LLM_MAX_TOKENS` | `8192` | 单次响应最大 token 数 |
+| `KILNIX_LLM_TIMEOUT` | `300` | 单次请求超时（秒） |
+| `KILNIX_GITEE_TOKEN` / `KILNIX_GITHUB_TOKEN` | 空 | Git 推送凭据 |
+| `KILNIX_CORS_ORIGIN` | `*` | 前端跨域来源，生产环境建议收紧 |
+
+> 安全与并发：项目名与 AI 生成的文件路径都会校验并限制在工作目录内；同一项目的演进请求串行执行，避免并发写坏 Git 仓库；LLM 请求对 429/5xx 自动退避重试。
+
 ## 本地开发
 
 ```bash

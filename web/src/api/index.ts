@@ -166,10 +166,11 @@ export const api = {
     ),
 
   // ---------- 演进 ----------
+  // AI 演进是同步长请求（后端最长 10 分钟），不能用默认 30s 超时。
   evolve: (projectId: number, instruction: string, triggerType = 'maintain') =>
     http.post<any, Evolution>(`/api/v1/projects/${projectId}/evolve`, {
       instruction, trigger_type: triggerType
-    }),
+    }, { timeout: 900000 }),
 
   listEvolutions: (projectId: number) =>
     http.get<any, Evolution[]>(`/api/v1/projects/${projectId}/evolutions`),

@@ -32,7 +32,7 @@ func (h *GeneratorHandler) Evolve(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Instruction string `json:"instruction" binding:"required"`
+		Instruction string `json:"instruction" binding:"required,max=8000"`
 		TriggerType string `json:"trigger_type"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -46,7 +46,7 @@ func (h *GeneratorHandler) Evolve(c *gin.Context) {
 		TriggerType: body.TriggerType,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, evo)
@@ -91,7 +91,7 @@ func (h *GeneratorHandler) GenerateDesign(c *gin.Context) {
 	}
 	design, err := h.GeneratorSvc.GenerateDesign(uint(id))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, design)
@@ -107,7 +107,7 @@ func (h *GeneratorHandler) GetDesign(c *gin.Context) {
 	}
 	design, err := h.GeneratorSvc.GetDesign(uint(id))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"design": design})
@@ -123,7 +123,7 @@ func (h *GeneratorHandler) ListEvolutions(c *gin.Context) {
 	}
 	evos, err := repo.ListEvolutions(uint(id), 50)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, evos)
@@ -139,12 +139,12 @@ func (h *GeneratorHandler) GitLog(c *gin.Context) {
 	}
 	p, err := h.ProjectSvc.Get(uint(id))
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	commits, err := gitops.Log(p.GitPath, 30)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, commits)
@@ -160,12 +160,12 @@ func (h *GeneratorHandler) GitDiff(c *gin.Context) {
 	}
 	p, err := h.ProjectSvc.Get(uint(id))
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	diff, err := gitops.ShowDiff(p.GitPath, c.Query("from"), c.Query("to"))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"diff": diff})

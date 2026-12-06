@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
-	_ "modernc.org/sqlite"   // 注册 "sqlite" driver（pure Go，无 CGO 依赖）
 	sqlitedial "gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	_ "modernc.org/sqlite" // 注册 "sqlite" driver（pure Go，无 CGO 依赖）
 )
 
 // DB 全局数据库句柄，服务启动时初始化一次。
@@ -44,7 +45,11 @@ func Init(cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("打开 SQLite 失败: %w", err)
 	}
-	sqlDB.SetMaxOpenConns(1) // SQLite WAL 模式下串行写入更安全
+	// WAL 模式下读可以并发，写由 SQLite + busy_timeout 串行化；
+	// 保留少量连接池可避免长任务期间读请求被全部阻塞。
+	sqlDB.SetMaxOpenConns(10)
+	sqlDB.SetMaxIdleConns(5)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 
 	logLevel := logger.Warn
 	if cfg.Debug {
@@ -69,4 +74,16 @@ func AutoMigrate(models ...interface{}) error {
 		return fmt.Errorf("数据库未初始化")
 	}
 	return DB.AutoMigrate(models...)
+}
+
+// Healthy 检查数据库连接是否可用。
+func Healthy() bool {
+	if DB == nil {
+		return false
+	}
+	sqlDB, err := DB.DB()
+	if err != nil {
+		return false
+	}
+	return sqlDB.Ping() == nil
 }

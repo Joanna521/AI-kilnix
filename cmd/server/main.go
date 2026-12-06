@@ -2,9 +2,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/kilnix/kilnix/internal/api"
 	"github.com/kilnix/kilnix/internal/llm"
@@ -80,7 +87,29 @@ func main() {
 	fmt.Printf("   ✅ HTTP 监听: %s\n", addr)
 	fmt.Println("🚀 Kilnix Server 已就绪，浏览器打开 http://localhost" + addr)
 
-	if err := r.Run(addr); err != nil {
-		log.Fatalf("HTTP 服务启动失败: %v", err)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// WriteTimeout 设为 0：AI 演进是同步长请求，不能被固定写超时中断。
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("HTTP 服务启动失败: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	fmt.Println("\n🛑 收到退出信号，正在优雅关闭...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("优雅关闭超时: %v", err)
+	}
+	fmt.Println("👋 Kilnix Server 已退出")
 }
