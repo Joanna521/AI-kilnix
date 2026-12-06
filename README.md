@@ -65,6 +65,21 @@ go run ./cmd/server -db ./data/kilnix.db -workspace ./workspace -web ./web/dist
 
 服务端支持优雅关闭、请求体大小限制、`/health` 健康检查（含数据库状态）与静态资源安全路径校验。
 
+## Docker 部署（云服务器）
+
+```bash
+cp .env.example .env        # 可选：填写 LLM Key / 端口
+docker compose up -d --build
+curl http://127.0.0.1:8080/health
+```
+
+浏览器访问 `http://<服务器公网IP>:8080` 即可验收。数据持久化在 `kilnix-data` 卷，生成的 Git 项目保存在 `kilnix-workspace` 卷。
+
+- 生产环境建议用 Nginx/Caddy 反向代理并启用 HTTPS，只暴露 80/443。
+- SQLite 为单机存储，请保持单实例运行，不要水平扩容多个副本。
+- 升级：`git pull && docker compose up -d --build`；数据库自动迁移。
+- 查看日志：`docker compose logs -f kilnix`。
+
 ## 配置（环境变量）
 
 | 变量 | 默认值 | 说明 |
