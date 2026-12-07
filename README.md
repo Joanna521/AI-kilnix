@@ -68,7 +68,7 @@ go run ./cmd/server -db ./data/kilnix.db -workspace ./workspace -web ./web/dist
 ## Docker 部署（云服务器）
 
 ```bash
-cp .env.example .env        # 可选：填写 LLM Key / 端口
+cp .env.example .env        # 可选：填写 DASHSCOPE_API_KEY / GITHUB_TOKEN
 docker compose up -d --build
 curl http://127.0.0.1:8080/health
 ```
@@ -80,18 +80,37 @@ curl http://127.0.0.1:8080/health
 - 升级：`git pull && docker compose up -d --build`；数据库自动迁移。
 - 查看日志：`docker compose logs -f kilnix`。
 
-## 配置（环境变量）
+## 配置
 
-| 变量 | 默认值 | 说明 |
+### 项目配置文件 `config.yaml`
+
+非密钥配置统一放在项目根目录的 `config.yaml`（可用 `-config` 指定其他路径）：
+
+| 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `KILNIX_LLM_PROVIDER` | `auto` | `dashscope` / `deepseek` / `openai` / `ollama` / `zhipu` |
-| `KILNIX_LLM_API_KEY` | 空 | 也兼容各厂商标准变量（如 `DASHSCOPE_API_KEY`） |
-| `KILNIX_LLM_BASE_URL` | 按厂商 | OpenAI 兼容端点 |
-| `KILNIX_LLM_MODEL` | 按厂商 | 模型名 |
-| `KILNIX_LLM_MAX_TOKENS` | `8192` | 单次响应最大 token 数 |
-| `KILNIX_LLM_TIMEOUT` | `300` | 单次请求超时（秒） |
-| `KILNIX_GITEE_TOKEN` / `KILNIX_GITHUB_TOKEN` | 空 | Git 推送凭据 |
-| `KILNIX_CORS_ORIGIN` | `*` | 前端跨域来源，生产环境建议收紧 |
+| `addr` | `:9000` | HTTP 监听地址 |
+| `db` | `./data/kilnix.db` | SQLite 路径 |
+| `workspace` | `./workspace` | 生成项目存放目录 |
+| `web` | `./web/dist` | 前端构建产物目录 |
+| `cors_origin` | `*` | 允许的跨域来源 |
+| `llm.provider` | `dashscope` | 模型提供商 |
+| `llm.base_url` | DashScope 兼容端点 | OpenAI 兼容 Base URL |
+| `llm.model` | `qwen4-35b-a3b` | 模型名 |
+| `llm.max_tokens` | `8192` | 单次响应最大 token 数 |
+| `llm.timeout` | `300` | 单次请求超时（秒） |
+
+命令行参数（`-addr` / `-db` / `-workspace` / `-web`）可覆盖配置文件中的同名项。
+
+### 密钥（仅环境变量）
+
+| 变量 | 说明 |
+|---|---|
+| `DASHSCOPE_API_KEY` | 阿里云 DashScope 大模型密钥（唯一读取的模型密钥） |
+| `GITHUB_TOKEN` | GitHub 导入/推送凭据 |
+| `GITEE_TOKEN` / `GITLAB_TOKEN` / `GITCODE_TOKEN` | 其他 Git 平台凭据（可选） |
+| `GIT_TOKEN` | 通用 Git 凭据（可选） |
+
+> 超管也可以在「系统配置」页临时覆盖模型参数与 Key（保存到 `data/system_config.json`）。
 
 > 安全与并发：项目名与 AI 生成的文件路径都会校验并限制在工作目录内；同一项目的演进请求串行执行，避免并发写坏 Git 仓库；LLM 请求对 429/5xx 自动退避重试。
 

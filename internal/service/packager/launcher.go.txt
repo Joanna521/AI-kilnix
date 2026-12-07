@@ -1,0 +1,80 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// Kilnix 打包启动器：托管前端静态文件，并把 /api 请求转发到后端。
+func main() {
+	port := flag.Int("port", 3000, "监听端口")
+	webDir := flag.String("web", "web", "前端静态文件目录")
+	api := flag.String("api", "http://127.0.0.1:8080", "后端 API 地址")
+	backend := flag.String("backend", "", "后端启动命令")
+	flag.Parse()
+
+	if *backend != "" {
+		startBackend(*backend)
+	}
+
+	proxy := newProxy(*api)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/", proxy.ServeHTTP)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		clean := filepath.Clean("/" + r.URL.Path)
+		clean = strings.TrimPrefix(clean, string(filepath.Separator))
+		full := filepath.Join(*webDir, clean)
+		if info, err := os.Stat(full); err == nil && !info.IsDir() {
+			http.ServeFile(w, r, full)
+			return
+		}
+		http.ServeFile(w, r, filepath.Join(*webDir, "index.html"))
+	})
+
+	fmt.Printf("应用已启动: http://localhost:%d\n", *port)
+	if err := http.ListenAndServe(fmt.Sprintf(":%d", *port), mux); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func startBackend(command string) {
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd", "/c", command)
+	} else {
+		cmd = exec.Command("sh", "-c", command)
+	}
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		log.Printf("⚠️ 后端启动失败: %v", err)
+		return
+	}
+	go func() {
+		_ = cmd.Wait()
+		fmt.Println("后端进程已退出")
+	}()
+}
+
+func newProxy(target string) *httputil.ReverseProxy {
+	u, err := url.Parse(target)
+	if err != nil {
+		u, _ = url.Parse("http://127.0.0.1:8080")
+	}
+	p := httputil.NewSingleHostReverseProxy(u)
+	origin := p.Director
+	p.Director = func(r *http.Request) {
+		origin(r)
+		r.Host = u.Host
+	}
+	return p
+}

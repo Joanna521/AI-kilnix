@@ -5,23 +5,19 @@ services:
     container_name: kilnix
     restart: unless-stopped
     ports:
-      - "${KILNIX_PORT:-8080}:8080"
+      - "${PORT:-8080}:8080"
     environment:
       GIN_MODE: release
       TZ: Asia/Shanghai
-      # 可选：不填则使用内置模板生成，填写后启用 AI 演进
-      KILNIX_LLM_PROVIDER: "${KILNIX_LLM_PROVIDER:-auto}"
-      KILNIX_LLM_API_KEY: "${KILNIX_LLM_API_KEY:-}"
-      KILNIX_LLM_BASE_URL: "${KILNIX_LLM_BASE_URL:-}"
-      KILNIX_LLM_MODEL: "${KILNIX_LLM_MODEL:-}"
-      KILNIX_LLM_MAX_TOKENS: "${KILNIX_LLM_MAX_TOKENS:-8192}"
-      KILNIX_LLM_TIMEOUT: "${KILNIX_LLM_TIMEOUT:-300}"
-      # 可选：导入/推送代码仓库的 Token
-      KILNIX_GITEE_TOKEN: "${KILNIX_GITEE_TOKEN:-}"
-      KILNIX_GITHUB_TOKEN: "${KILNIX_GITHUB_TOKEN:-}"
-      # 前后端同源部署时为 * 即可
-      KILNIX_CORS_ORIGIN: "${KILNIX_CORS_ORIGIN:-*}"
+      # 密钥：仅通过环境变量注入
+      DASHSCOPE_API_KEY: "${DASHSCOPE_API_KEY:-}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      GITEE_TOKEN: "${GITEE_TOKEN:-}"
+      GITLAB_TOKEN: "${GITLAB_TOKEN:-}"
+      GITCODE_TOKEN: "${GITCODE_TOKEN:-}"
+      GIT_TOKEN: "${GIT_TOKEN:-}"
     volumes:
+      - ./config.yaml:/app/config.yaml:ro
       - kilnix-data:/app/data
       - kilnix-workspace:/app/workspace
     security_opt:

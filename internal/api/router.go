@@ -9,11 +9,16 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
 	"github.com/kilnix/kilnix/internal/api/handlers"
+	"github.com/kilnix/kilnix/internal/api/middleware"
 	"github.com/kilnix/kilnix/internal/repo"
 	"github.com/kilnix/kilnix/internal/safepath"
 	"github.com/kilnix/kilnix/internal/service/generator"
+	"github.com/kilnix/kilnix/internal/service/packager"
 	projectsvc "github.com/kilnix/kilnix/internal/service/project"
+	"github.com/kilnix/kilnix/internal/service/runner"
+	"github.com/kilnix/kilnix/internal/service/system"
 )
 
 const (
@@ -26,15 +31,17 @@ type RouterOpt struct {
 	// WebDir 前端构建产物目录（相对或绝对），例如 ./web/dist
 	// 设为空则使用内置欢迎页
 	WebDir string
+	// CORSOrigin 允许的跨域来源，空则使用 *
+	CORSOrigin string
 }
 
 // Router 构建 Gin 引擎并挂载所有路由。
-func Router(ps *projectsvc.Service, gs *generator.Service, opt RouterOpt) *gin.Engine {
+func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, pk *packager.Service, sys *system.Service, opt RouterOpt) *gin.Engine {
 	r := gin.Default()
 	_ = r.SetTrustedProxies(nil)
 
-	// CORS：默认允许所有来源（本地单机工具）；可通过 KILNIX_CORS_ORIGIN 收紧。
-	allowedOrigin := os.Getenv("KILNIX_CORS_ORIGIN")
+	// CORS：默认允许所有来源（本地单机工具）；可由 config.yaml 的 cors_origin 收紧。
+	allowedOrigin := opt.CORSOrigin
 	if allowedOrigin == "" {
 		allowedOrigin = "*"
 	}
@@ -75,30 +82,75 @@ func Router(ps *projectsvc.Service, gs *generator.Service, opt RouterOpt) *gin.E
 	})
 
 	v1 := r.Group("/api/v1")
+	ah := handlers.NewAuthHandler()
+	v1.POST("/auth/login", ah.Login) // 公开：登录
+
+	// 以下接口需要登录
+	api := v1.Group("")
+	api.Use(middleware.AuthRequired())
 	{
+		api.GET("/auth/me", ah.Me)
+
 		ph := handlers.NewProjectHandler(ps)
-		v1.POST("/projects", ph.Create)
-		v1.GET("/projects", ph.List)
-		v1.GET("/projects/:id", ph.Get)
-		v1.DELETE("/projects/:id", ph.Delete)
+		api.POST("/projects", ph.Create)
+		api.GET("/projects", ph.List)
+		api.GET("/projects/:id", ph.Get)
+		api.DELETE("/projects/:id", ph.Delete)
 
 		gh := handlers.NewGeneratorHandler(ps, gs)
-		v1.GET("/stacks", gh.Stacks)             // 技术栈明细（含版本）
-		v1.POST("/projects/suggest", gh.Suggest) // AI 推荐项目名称与技术栈
-		v1.POST("/projects/:id/evolve", gh.Evolve)
-		v1.GET("/projects/:id/evolutions", gh.ListEvolutions)
-		v1.GET("/projects/:id/design", gh.GetDesign)       // 系统详细设计图（缓存）
-		v1.POST("/projects/:id/design", gh.GenerateDesign) // 生成系统详细设计图
-		v1.GET("/projects/:id/git/log", gh.GitLog)
-		v1.GET("/projects/:id/git/diff", gh.GitDiff)
+		api.GET("/stacks", gh.Stacks)             // 技术栈明细（含版本）
+		api.POST("/projects/suggest", gh.Suggest) // AI 推荐项目名称与技术栈
+		api.POST("/projects/:id/evolve", gh.Evolve)
+		api.GET("/projects/:id/evolutions", gh.ListEvolutions)
+		api.GET("/projects/:id/design", gh.GetDesign)       // 系统详细设计图（缓存）
+		api.POST("/projects/:id/design", gh.GenerateDesign) // 生成系统详细设计图
+		api.GET("/projects/:id/git/log", gh.GitLog)
+		api.GET("/projects/:id/git/diff", gh.GitDiff)
+
+		fh := handlers.NewFileHandler(ps)
+		api.GET("/projects/:id/files", fh.Tree)  // 项目文件树 + 默认启动文件
+		api.GET("/projects/:id/file", fh.Read)   // 读取单个文件
+		api.PUT("/projects/:id/file", fh.Save)   // 保存单个文件
+		api.GET("/projects/:id/pages", fh.Pages) // 可预览的功能页面
+
+		rh := handlers.NewRunnerHandler(ps, rs)
+		api.POST("/projects/:id/run", rh.Start)      // 启动项目
+		api.POST("/projects/:id/stop", rh.Stop)      // 停止项目
+		api.GET("/projects/:id/run", rh.Status)      // 运行状态与日志
+		api.POST("/projects/:id/test", rh.Test)      // 运行测试 / 构建
+		api.GET("/projects/:id/entries", rh.Entries) // 可选 Go 启动目标
+
+		pkh := handlers.NewPackageHandler(ps, pk)
+		api.POST("/projects/:id/package", pkh.Start)            // 开始打包
+		api.GET("/projects/:id/package", pkh.Status)            // 打包状态与日志
+		api.GET("/projects/:id/package/download", pkh.Download) // 下载打包产物
 
 		gith := handlers.NewGitHandler(ps)
-		v1.GET("/git/credentials", gith.Credentials) // 环境变量凭据探测（只返回布尔值）
-		v1.POST("/projects/import", gith.Import)     // 从 Gitee/GitHub 导入
-		v1.POST("/projects/:id/remotes", gith.AddRemote)
-		v1.GET("/projects/:id/remotes", gith.ListRemotes)
-		v1.POST("/projects/:id/push", gith.Push) // 推送到远端
-		v1.GET("/projects/:id/branch", gith.CurrentBranch)
+		api.GET("/git/credentials", gith.Credentials) // 环境变量凭据探测（只返回布尔值）
+		api.GET("/git/accounts", gith.Accounts)       // 环境变量中的 Git 账号信息
+		api.GET("/git/repos", gith.ListRepos)         // 已配置账号下的仓库列表（导入时选择）
+		api.GET("/git/overview", gith.Overview)       // 应用仓库目录与远端绑定状态
+		api.POST("/git/token/test", gith.TestToken)   // 检测 Token 是否有效
+		api.POST("/projects/import", gith.Import)     // 从 Gitee/GitHub 导入
+		api.POST("/projects/:id/remotes", gith.AddRemote)
+		api.GET("/projects/:id/remotes", gith.ListRemotes)
+		api.POST("/projects/:id/push", gith.Push)          // 推送到远端
+		api.POST("/projects/:id/sync-git", gith.SyncToGit) // 未绑定应用同步到 Git
+		api.GET("/projects/:id/branch", gith.CurrentBranch)
+
+		// 超管专属：系统配置 + 对话改源码
+		sysh := handlers.NewSystemHandler(sys)
+		api.GET("/system/model", sysh.ModelInfo) // 当前使用的模型（所有登录用户可见）
+
+		super := api.Group("/system")
+		super.Use(middleware.SuperAdminOnly())
+		{
+			super.GET("/config", sysh.GetConfig)
+			super.PUT("/config", sysh.SaveConfig)
+			super.POST("/restart", sysh.Restart)
+			super.GET("/selfdev", sysh.SelfDevStatus)
+			super.POST("/selfdev", sysh.SelfDevStart)
+		}
 	}
 
 	// --- 前端静态文件（挂在所有 API 之后） ---
@@ -143,6 +195,9 @@ func staticHandler(distPath string) gin.HandlerFunc {
 				return
 			}
 		}
+		// 其他路径回退到 index.html（SPA 路由）；不缓存，确保系统升级后立即加载新资源。
+		c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+		c.Header("Pragma", "no-cache")
 		c.File(indexFile)
 	}
 }

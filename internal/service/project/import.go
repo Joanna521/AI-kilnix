@@ -50,7 +50,7 @@ func (s *Service) ImportFromGit(req ImportFromGitRequest) (*model.Project, error
 	platform := gitops.ProviderFromURL(req.URL)
 	cred := gitops.ResolveCredential(platform, req.Username, req.Token)
 	if cred.Token != "" && cred.Username == "" && platform == "gitee" {
-		return nil, fmt.Errorf("Gitee 需要用户名：请填写用户名或设置环境变量 KILNIX_GITEE_USERNAME")
+		return nil, fmt.Errorf("Gitee 需要用户名：请填写用户名或设置环境变量 GITEE_USERNAME")
 	}
 
 	if _, err := gitops.Clone(gitops.CloneOptions{

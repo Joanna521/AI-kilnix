@@ -19,6 +19,16 @@
       <span class="text-xs text-slate-500 font-mono">{{ branch }}</span>
       <span class="text-xs text-slate-500">PRD {{ store.current?.current_prd_version }}</span>
 
+      <!-- 演进历史 -->
+      <button
+        class="p-2 rounded-lg border transition"
+        :class="showHistory ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300' : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-600'"
+        title="演进历史"
+        @click="showHistory = !showHistory"
+      >
+        <Clock class="w-4 h-4" />
+      </button>
+
       <!-- Git 操作 -->
       <div class="relative">
         <button @click="showGitMenu = !showGitMenu" class="btn-secondary flex items-center gap-1.5 py-1.5 px-3">
@@ -26,6 +36,10 @@
           <ChevronDown class="w-3 h-3" />
         </button>
         <div v-if="showGitMenu" class="absolute right-0 mt-2 w-64 bg-slate-900 border border-slate-700 rounded-lg shadow-xl z-20 overflow-hidden" @click.stop>
+          <button @click="openSyncGit()" class="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-800 flex items-center gap-2">
+            <GitBranch class="w-4 h-4 text-indigo-400" /> 同步到 Git
+          </button>
+          <div class="border-t border-slate-800"></div>
           <button @click="openAddRemote()" class="w-full text-left px-4 py-2.5 text-sm hover:bg-slate-800 flex items-center gap-2">
             <Plus class="w-4 h-4 text-indigo-400" /> 添加 Remote
           </button>
@@ -99,43 +113,83 @@
       </div>
     </div>
 
-    <!-- Main 3 columns -->
-    <div class="flex-1 flex min-h-0">
-      <!-- Left: Evolutions timeline -->
-      <aside class="w-72 border-r border-slate-800 flex flex-col min-h-0 shrink-0">
-        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-          <h2 class="text-sm font-semibold text-slate-300 flex items-center gap-2">
-            <History class="w-4 h-4 text-indigo-400" /> 演进历史
-          </h2>
-          <button class="text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" @click="store.refreshCurrent()">
-            <RefreshCw class="w-3.5 h-3.5" />
+    <!-- 同步到 Git 对话框 -->
+    <div v-if="showSyncGit" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" @click.self="closeSyncGit">
+      <div class="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-lg p-6 shadow-2xl">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-lg font-semibold flex items-center gap-2">
+            <GitBranch class="w-5 h-5 text-indigo-400" /> 同步到 Git
+          </h3>
+          <button class="text-slate-500 hover:text-slate-200" @click="closeSyncGit">
+            <X class="w-5 h-5" />
           </button>
         </div>
-        <div class="flex-1 overflow-y-auto p-3 space-y-2">
-          <div
-            v-for="e in store.evolutions" :key="e.id"
-            class="p-3 rounded-lg border border-slate-800 hover:border-slate-700 cursor-pointer transition-all"
-            :class="{ 'border-indigo-500/50 bg-indigo-500/5': selectedEvo?.id === e.id }"
-            @click="selectedEvo = e"
-          >
-            <div class="flex items-center justify-between mb-1.5">
-              <span :class="tagCls(e.trigger_type)">{{ triggerLabel(e.trigger_type) }}</span>
-              <span class="text-[10px] text-slate-600">{{ timeAgo(e.created_at) }}</span>
-            </div>
-            <p class="text-xs text-slate-400 line-clamp-2 mb-2">{{ e.trigger_text }}</p>
-            <div class="flex items-center gap-2 text-[10px] text-slate-600 font-mono">
-              <span>{{ shortHash(e.commit_hash) }}</span>
-              <span v-if="e.build_status === 'success'" class="text-emerald-500">✓</span>
-              <span v-else-if="e.build_status === 'failed'" class="text-red-500">✗</span>
-            </div>
+
+        <div class="mb-4 p-3 rounded-lg bg-slate-950/60 border border-slate-800">
+          <p class="text-sm text-slate-200 font-medium">{{ store.current?.name }}</p>
+          <p class="text-[11px] text-slate-500 font-mono mt-1 break-all">{{ store.current?.git_path }}</p>
+        </div>
+
+        <div v-if="syncAccountsLoaded && !hasAnyGitCredential" class="mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+          服务器环境变量中未检测到 Git 凭据。请先配置 GITHUB_TOKEN / GITEE_TOKEN / GITLAB_TOKEN / GITCODE_TOKEN 或 GIT_TOKEN。
+        </div>
+
+        <div class="space-y-4">
+          <div>
+            <label class="text-xs font-medium text-slate-400 mb-1 block">新建远端仓库到</label>
+            <select v-model="syncForm.platform" class="input">
+              <option
+                v-for="opt in gitPlatformOptions"
+                :key="opt.value"
+                :value="opt.value"
+                :disabled="!opt.hasToken"
+              >{{ opt.label }}{{ opt.hasToken ? '' : '（未配置凭据）' }}</option>
+            </select>
+            <p class="text-[11px] text-slate-600 mt-1">使用环境变量中的账号与凭据自动创建同名仓库。</p>
           </div>
-          <div v-if="store.evolutions.length === 0" class="text-center py-10 text-sm text-slate-600">
-            还没有演进记录
+
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="text-xs font-medium text-slate-400 mb-1 block">组织 / 用户名（可空）</label>
+              <input v-model="syncForm.owner" class="input" placeholder="默认当前账号" />
+            </div>
+            <label class="flex items-end gap-2 pb-2 text-xs text-slate-400 cursor-pointer">
+              <input v-model="syncForm.private" type="checkbox" class="accent-indigo-500" />
+              私有仓库
+            </label>
+          </div>
+
+          <div class="flex items-center gap-2 text-[11px] text-slate-600">
+            <span class="flex-1 border-t border-slate-800"></span>
+            或绑定已有仓库
+            <span class="flex-1 border-t border-slate-800"></span>
+          </div>
+
+          <div>
+            <label class="text-xs font-medium text-slate-400 mb-1 block">已有仓库地址（可空）</label>
+            <input v-model="syncForm.remote_url" class="input font-mono" placeholder="https://gitee.com/user/repo.git" />
           </div>
         </div>
-      </aside>
 
-      <!-- Middle: PRD + Code 预览 -->
+        <div v-if="syncErr" class="mt-4 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-xs">{{ syncErr }}</div>
+
+        <div class="flex justify-end gap-2 mt-6">
+          <button class="btn-secondary" :disabled="syncing" @click="closeSyncGit">取消</button>
+          <button class="btn-primary" :disabled="syncing" @click="doSyncGit">
+            {{ syncing ? '同步中...' : '开始同步' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 同步结果提示 -->
+    <div v-if="syncToast" class="fixed bottom-6 right-6 z-50 px-4 py-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-sm shadow-xl max-w-md">
+      {{ syncToast }}
+    </div>
+
+    <!-- Main 2 columns -->
+    <div class="flex-1 flex min-h-0">
+      <!-- Middle: IDE 工作区 + 预览 -->
       <section class="flex-1 flex flex-col min-w-0 min-h-0">
         <div class="flex items-center gap-1 px-4 py-2 border-b border-slate-800 shrink-0">
           <button
@@ -146,10 +200,212 @@
           >{{ t.label }}</button>
         </div>
 
-        <!-- PRD -->
-        <div v-if="activeTab === 'prd'" class="flex-1 overflow-auto p-6">
-          <div class="max-w-2xl mx-auto">
-            <pre class="text-sm font-mono text-slate-300 bg-slate-900/80 border border-slate-800 rounded-lg p-4 overflow-auto">{{ prdContent }}</pre>
+        <!-- IDE 工作区：文件树 + 文件编辑区 -->
+        <div v-if="activeTab === 'files'" class="flex-1 flex min-h-0">
+          <!-- 文件结构树 -->
+          <aside class="w-60 border-r border-slate-800 flex flex-col min-h-0 shrink-0 bg-slate-950/40">
+            <div class="px-3 py-2 border-b border-slate-800 flex items-center justify-between shrink-0">
+              <span class="text-[11px] font-semibold tracking-wide text-slate-500 flex items-center gap-1.5">
+                <FolderTree class="w-3.5 h-3.5" /> 资源管理器
+              </span>
+              <button class="text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" title="刷新文件树" @click="loadFiles()">
+                <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': treeLoading }" />
+              </button>
+            </div>
+            <div class="flex-1 overflow-auto py-1 text-[13px] select-none">
+              <button
+                v-for="row in treeRows" :key="row.path" type="button"
+                class="w-full flex items-center gap-1.5 pr-2 py-[3px] text-left hover:bg-slate-800/60 transition-colors"
+                :class="!row.isDir && activeFilePath === row.path ? 'bg-indigo-500/15 text-indigo-200' : 'text-slate-400'"
+                :style="{ paddingLeft: `${row.depth * 12 + 8}px` }"
+                :title="row.path"
+                @click="row.isDir ? toggleDir(row.path) : openFile(row.path)"
+              >
+                <ChevronRight v-if="row.isDir" class="w-3.5 h-3.5 shrink-0 transition-transform" :class="row.expanded ? 'rotate-90' : ''" />
+                <span v-else class="w-3.5 shrink-0"></span>
+                <FolderOpen v-if="row.isDir && row.expanded" class="w-4 h-4 shrink-0 text-amber-400/80" />
+                <Folder v-else-if="row.isDir" class="w-4 h-4 shrink-0 text-amber-400/80" />
+                <FileCode2 v-else class="w-4 h-4 shrink-0 text-slate-500" />
+                <span class="truncate">{{ row.name }}</span>
+              </button>
+              <div v-if="!treeLoading && treeRows.length === 0" class="px-4 py-8 text-xs text-slate-600 text-center">暂无文件</div>
+            </div>
+          </aside>
+
+          <!-- 文件编辑区 -->
+          <div class="flex-1 flex flex-col min-w-0 min-h-0">
+            <!-- 已打开文件标签 -->
+            <div class="flex items-stretch border-b border-slate-800 shrink-0 overflow-x-auto bg-slate-950/30">
+              <button
+                v-for="f in openedFiles" :key="f.path" type="button"
+                class="group flex items-center gap-2 px-3 py-2 text-xs border-r border-slate-800 whitespace-nowrap transition-colors"
+                :class="f.path === activeFilePath ? 'bg-slate-900 text-slate-200' : 'text-slate-500 hover:text-slate-300 hover:bg-slate-900/50'"
+                @click="activateFile(f.path)"
+              >
+                <FileCode2 class="w-3.5 h-3.5 shrink-0" />
+                <span>{{ f.name }}</span>
+                <span v-if="isDirty(f)" class="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
+                <span class="w-4 h-4 rounded flex items-center justify-center hover:bg-slate-700" title="关闭" @click.stop="closeFile(f.path)">
+                  <X class="w-3 h-3" />
+                </span>
+              </button>
+              <div v-if="openedFiles.length === 0" class="px-3 py-2 text-xs text-slate-600">未打开文件</div>
+            </div>
+
+            <!-- 路径与保存 -->
+            <div class="flex items-center gap-2 px-3 py-1.5 border-b border-slate-800 shrink-0">
+              <span class="text-[11px] font-mono text-slate-500 truncate">{{ activeFilePath || '—' }}</span>
+              <div v-if="currentFile" class="ml-auto flex items-center gap-2 shrink-0">
+                <span v-if="saveMsg" class="text-[11px] text-emerald-400">{{ saveMsg }}</span>
+                <span v-if="fileErr" class="text-[11px] text-red-400 max-w-[280px] truncate">{{ fileErr }}</span>
+                <div v-if="currentIsMarkdown" class="flex items-center rounded-md border border-slate-700 overflow-hidden">
+                  <button
+                    type="button"
+                    class="px-2 py-1 text-[11px] transition"
+                    :class="!currentPreview ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+                    @click="setPreview(false)"
+                  >编辑</button>
+                  <button
+                    type="button"
+                    class="px-2 py-1 text-[11px] transition"
+                    :class="currentPreview ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'"
+                    @click="setPreview(true)"
+                  >预览</button>
+                </div>
+                <button class="btn-secondary py-1 px-2.5 text-xs flex items-center gap-1.5" :disabled="!isDirty(currentFile) || saving" @click="saveCurrentFile">
+                  <Save class="w-3.5 h-3.5" /> {{ saving ? '保存中...' : '保存' }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Monaco 编辑器 -->
+            <div class="flex-1 min-h-0 relative">
+              <div v-if="!currentFile" class="absolute inset-0 flex flex-col items-center justify-center text-center px-6">
+                <FileText class="w-10 h-10 text-slate-700 mb-3" />
+                <p class="text-sm text-slate-400">从左侧文件树打开一个文件</p>
+                <p class="text-xs text-slate-600 mt-1">默认会打开项目的启动文件</p>
+              </div>
+              <template v-else>
+                <div ref="editorEl" class="absolute inset-0" v-show="!currentPreview"></div>
+                <div
+                  v-if="currentPreview"
+                  class="absolute inset-0 overflow-auto md-preview"
+                  v-html="previewHtml"
+                ></div>
+              </template>
+              <div v-if="fileLoading" class="absolute inset-0 bg-slate-950/60 flex items-center justify-center">
+                <Loader2 class="w-6 h-6 text-indigo-400 animate-spin" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 运行 / 测试 / 预览 -->
+        <div v-else-if="activeTab === 'run'" class="flex-1 flex flex-col min-h-0 bg-slate-950">
+          <div class="flex items-center gap-2 px-4 py-2.5 border-b border-slate-800 shrink-0 flex-wrap">
+            <span class="text-xs font-semibold text-slate-300">预览状态</span>
+            <span class="px-2 py-0.5 rounded text-xs font-medium" :class="runStateCls">{{ runStateLabel }}</span>
+            <button class="btn-secondary py-1 px-3 text-xs flex items-center gap-1.5" :disabled="runLoading || runState === 'running' || runState === 'starting'" @click="startRun">
+              <Play class="w-3.5 h-3.5" /> 重新启动
+            </button>
+            <button class="btn-secondary py-1 px-3 text-xs flex items-center gap-1.5" :disabled="runState === 'stopped'" @click="stopRun">
+              <Square class="w-3.5 h-3.5" /> 停止
+            </button>
+            <button class="btn-secondary py-1 px-3 text-xs flex items-center gap-1.5" :disabled="testing" @click="runTests">
+              <FlaskConical class="w-3.5 h-3.5" /> {{ testing ? '测试中...' : '测试' }}
+            </button>
+            <div v-if="entries.length > 1" class="flex items-center gap-1.5">
+              <span class="text-[11px] text-slate-500">启动目标</span>
+              <select v-model="selectedEntry" class="input py-1 text-xs" style="width: 190px" @change="restartWithEntry">
+                <option v-for="e in entries" :key="e.dir" :value="e.dir">{{ e.has_http ? '🌐 ' : '⌨ ' }}{{ e.dir === '.' ? '根目录' : e.dir }}</option>
+              </select>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span class="text-[11px] text-slate-500">功能页面</span>
+              <select v-model="selectedPage" class="input py-1 text-xs" style="width: 180px">
+                <option v-for="pg in pages" :key="pg.path" :value="pg.path">{{ pg.label }}（{{ pg.path }}）</option>
+              </select>
+            </div>
+            <div class="ml-auto flex items-center gap-2 min-w-0">
+              <a v-for="u in runUrls" :key="u" :href="u" target="_blank" rel="noreferrer" class="text-[11px] font-mono text-indigo-400 hover:text-indigo-300 truncate">{{ u }}</a>
+              <button v-if="previewSrc" class="btn-secondary py-1 px-2 text-xs flex items-center gap-1 shrink-0" @click="openPreview">
+                <ExternalLink class="w-3.5 h-3.5" /> 打开页面
+              </button>
+            </div>
+          </div>
+
+          <!-- 应用预览 -->
+          <div class="flex-1 min-h-0 relative bg-slate-900">
+            <template v-if="previewSrc && (runState === 'running' || runState === 'failed')">
+              <button class="btn-secondary py-1 px-2 text-[11px] absolute top-2 right-2 z-10" @click="previewKey++">刷新预览</button>
+              <iframe :key="previewKey + '|' + previewSrc" :src="previewSrc" class="w-full h-full border-0 bg-white"></iframe>
+            </template>
+            <div v-else class="absolute inset-0 flex flex-col items-center justify-center text-center px-6">
+              <div class="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500/20 to-indigo-500/20 flex items-center justify-center mb-3">
+                <Play class="w-6 h-6 text-emerald-400" />
+              </div>
+              <p class="text-sm text-slate-300">{{ runState === 'starting' ? '正在自动启动应用...' : runState === 'failed' ? '启动失败，请查看下方日志' : '应用尚未运行' }}</p>
+              <p class="text-xs text-slate-500 mt-1">打开预览会自动启动应用并加载首页，可在上方切换启动目标与功能页面。</p>
+            </div>
+          </div>
+
+          <!-- 测试输出 -->
+          <div v-if="testOutput" class="shrink-0 border-t border-slate-800 bg-slate-950">
+            <div class="px-3 py-1.5 flex items-center justify-between border-b border-slate-800">
+              <span class="text-[11px] text-slate-400 flex items-center gap-1.5"><FlaskConical class="w-3.5 h-3.5" /> 测试输出</span>
+              <div class="flex items-center gap-2">
+                <span class="text-[11px]" :class="testOK ? 'text-emerald-400' : 'text-red-400'">{{ testOK ? '通过' : '失败' }}</span>
+                <button class="text-slate-500 hover:text-slate-300" @click="testOutput = ''"><X class="w-3.5 h-3.5" /></button>
+              </div>
+            </div>
+            <pre class="max-h-44 overflow-auto p-3 text-[11px] font-mono text-slate-300 whitespace-pre-wrap">{{ testOutput }}</pre>
+          </div>
+
+          <!-- 运行日志 -->
+          <div class="h-56 shrink-0 border-t border-slate-800 flex flex-col">
+            <div class="px-3 py-1.5 flex items-center justify-between border-b border-slate-800 shrink-0">
+              <span class="text-[11px] text-slate-400 flex items-center gap-1.5"><Terminal class="w-3.5 h-3.5" /> 运行日志</span>
+              <button class="text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" title="刷新" @click="refreshRun">
+                <RefreshCw class="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div ref="logEl" class="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed">
+              <div v-for="(l, i) in runLogs" :key="i" class="whitespace-pre-wrap" :class="logLineCls(l)">{{ l }}</div>
+              <div v-if="runLogs.length === 0" class="text-slate-600">暂无日志</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 打包 / 下载 -->
+        <div v-else-if="activeTab === 'package'" class="flex-1 flex flex-col min-h-0 bg-slate-950">
+          <div class="flex items-center gap-2 px-4 py-2.5 border-b border-slate-800 shrink-0 flex-wrap">
+            <span class="text-xs font-semibold text-slate-300">打包状态</span>
+            <span class="px-2 py-0.5 rounded text-xs font-medium" :class="pkgStateCls">{{ pkgStateLabel }}</span>
+            <button class="btn-primary py-1 px-3 text-xs flex items-center gap-1.5" :disabled="pkgLoading || pkgState === 'building'" @click="startPackage">
+              <Package class="w-3.5 h-3.5" /> {{ pkgState === 'building' ? '打包中...' : '开始打包' }}
+            </button>
+            <a v-if="pkgDownloadUrl" :href="pkgDownloadUrl" class="btn-primary py-1 px-3 text-xs flex items-center gap-1.5">
+              <Download class="w-3.5 h-3.5" /> 下载安装包
+            </a>
+            <span v-if="pkgArtifact" class="text-[11px] text-slate-500 font-mono truncate">{{ pkgArtifact }}<span v-if="pkgSize"> · {{ formatSize(pkgSize) }}</span></span>
+            <button class="ml-auto text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" title="刷新" @click="refreshPackage">
+              <RefreshCw class="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div class="px-4 py-3 border-b border-slate-800 shrink-0 text-xs text-slate-500 leading-relaxed">
+            <p>Web 项目会构建前端与后端并生成一键启动包：解压后 Windows 双击 <span class="text-slate-300 font-mono">run.bat</span>，浏览器打开 <span class="text-slate-300 font-mono">http://localhost:3000</span> 即可使用。</p>
+            <p class="mt-1">微信小程序 / Android 打包源码（Android 含 gradlew 时构建 APK），Windows 桌面应用构建 exe。</p>
+          </div>
+
+          <div class="flex-1 min-h-0 flex flex-col">
+            <div class="px-3 py-1.5 border-b border-slate-800 flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0">
+              <Terminal class="w-3.5 h-3.5" /> 打包日志
+            </div>
+            <div ref="pkgLogEl" class="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed">
+              <div v-for="(l, i) in pkgLogs" :key="i" class="whitespace-pre-wrap" :class="logLineCls(l)">{{ l }}</div>
+              <div v-if="pkgLogs.length === 0" class="text-slate-600">暂无打包日志</div>
+            </div>
           </div>
         </div>
 
@@ -202,7 +458,7 @@
           <pre v-else-if="diffContent" class="text-xs font-mono leading-relaxed p-4 overflow-auto">{{ diffContent }}</pre>
           <div v-else class="p-10 text-center text-slate-500">
             <FileQuestion class="w-10 h-10 mx-auto mb-3 text-slate-700" />
-            <p class="text-sm">点击左侧演进记录，查看对应的 Git Diff</p>
+            <p class="text-sm">点击右上角时钟图标打开演进历史，选择记录查看对应的 Git Diff</p>
           </div>
         </div>
 
@@ -351,20 +607,82 @@
         </div>
       </aside>
     </div>
+
+    <!-- 演进历史抽屉（右侧，默认隐藏） -->
+    <transition
+      enter-active-class="transition-opacity duration-200"
+      enter-from-class="opacity-0"
+      enter-to-class="opacity-100"
+      leave-active-class="transition-opacity duration-150"
+      leave-from-class="opacity-100"
+      leave-to-class="opacity-0"
+    >
+      <div v-if="showHistory" class="fixed inset-0 bg-black/50 z-30" @click="showHistory = false"></div>
+    </transition>
+    <transition
+      enter-active-class="transition-transform duration-200 ease-out"
+      enter-from-class="translate-x-full"
+      enter-to-class="translate-x-0"
+      leave-active-class="transition-transform duration-150 ease-in"
+      leave-from-class="translate-x-0"
+      leave-to-class="translate-x-full"
+    >
+      <aside v-if="showHistory" class="fixed top-0 right-0 h-full w-80 bg-slate-950 border-l border-slate-800 z-40 flex flex-col shadow-2xl">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <h2 class="text-sm font-semibold text-slate-300 flex items-center gap-2">
+            <History class="w-4 h-4 text-indigo-400" /> 演进历史
+          </h2>
+          <div class="flex items-center gap-1">
+            <button class="text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" title="刷新" @click="store.refreshCurrent()">
+              <RefreshCw class="w-3.5 h-3.5" />
+            </button>
+            <button class="text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" title="关闭" @click="showHistory = false">
+              <X class="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+        <div class="flex-1 overflow-y-auto p-3 space-y-2">
+          <div
+            v-for="e in store.evolutions" :key="e.id"
+            class="p-3 rounded-lg border border-slate-800 hover:border-slate-700 cursor-pointer transition-all"
+            :class="{ 'border-indigo-500/50 bg-indigo-500/5': selectedEvo?.id === e.id }"
+            @click="selectedEvo = e"
+          >
+            <div class="flex items-center justify-between mb-1.5">
+              <span :class="tagCls(e.trigger_type)">{{ triggerLabel(e.trigger_type) }}</span>
+              <span class="text-[10px] text-slate-600">{{ timeAgo(e.created_at) }}</span>
+            </div>
+            <p class="text-xs text-slate-400 line-clamp-2 mb-2">{{ e.trigger_text }}</p>
+            <div class="flex items-center gap-2 text-[10px] text-slate-600 font-mono">
+              <span>{{ shortHash(e.commit_hash) }}</span>
+              <span v-if="e.build_status === 'success'" class="text-emerald-500">✓</span>
+              <span v-else-if="e.build_status === 'failed'" class="text-red-500">✗</span>
+            </div>
+          </div>
+          <div v-if="store.evolutions.length === 0" class="text-center py-10 text-sm text-slate-600">
+            还没有演进记录
+          </div>
+        </div>
+      </aside>
+    </transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, computed, ref, watch, nextTick } from 'vue'
+import { onMounted, onUnmounted, onBeforeUnmount, computed, ref, reactive, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ArrowLeft, Globe, History, RefreshCw, GitCommit, FileQuestion,
   MessageSquare, Bot, Send, Loader2, GitBranch, ChevronDown, Plus, Upload, X, ShieldCheck,
-  Network, Sparkles
+  Network, Sparkles, Clock, FolderTree, Folder, FolderOpen, FileCode2, FileText,
+  ChevronRight, Save, Play, Square, FlaskConical, ExternalLink, Terminal,
+  Package, Download
 } from 'lucide-vue-next'
 import mermaid from 'mermaid'
+import monaco, { languageOf } from '@/lib/monaco'
+import { renderMarkdown } from '@/utils/markdown'
 import { useAppStore } from '@/stores/app'
-import { api, type Evolution, type CredentialStatus, type TechComponent, type DesignResult, type CustomTechItem } from '@/api'
+import { api, type Evolution, type CredentialStatus, type TechComponent, type DesignResult, type CustomTechItem, type GitAccounts } from '@/api'
 
 const route = useRoute()
 const store = useAppStore()
@@ -413,7 +731,7 @@ const pushEnvCred = computed(() => {
 
 async function loadGit() {
   try {
-    remotes.value = await api.listRemotes(projectId.value)
+    remotes.value = (await api.listRemotes(projectId.value)) || []
   } catch {}
   try {
     const b = await api.currentBranch(projectId.value)
@@ -463,31 +781,639 @@ async function doPush() {
   }
 }
 
+// ---------- 同步到 Git ----------
+const GIT_PLATFORM_LABELS: Record<string, string> = {
+  gitee: 'Gitee', github: 'GitHub', gitlab: 'GitLab', gitcode: 'GitCode'
+}
+const showSyncGit = ref(false)
+const syncing = ref(false)
+const syncErr = ref('')
+const syncToast = ref('')
+const syncAccountsLoaded = ref(false)
+const syncAccounts = ref<GitAccounts | null>(null)
+const syncForm = reactive({
+  platform: 'gitee',
+  owner: '',
+  private: true,
+  remote_url: ''
+})
+
+const gitPlatformOptions = computed(() =>
+  (syncAccounts.value?.accounts || []).map(a => ({
+    value: a.platform,
+    label: GIT_PLATFORM_LABELS[a.platform] || a.platform,
+    hasToken: a.has_token
+  }))
+)
+
+const hasAnyGitCredential = computed(() =>
+  (syncAccounts.value?.accounts || []).some(a => a.has_token)
+)
+
+async function openSyncGit() {
+  showGitMenu.value = false
+  syncErr.value = ''
+  syncForm.platform = 'gitee'
+  syncForm.owner = ''
+  syncForm.private = true
+  syncForm.remote_url = ''
+  showSyncGit.value = true
+  try {
+    syncAccounts.value = await api.gitAccounts()
+    const first = gitPlatformOptions.value.find(o => o.hasToken)
+    if (first) syncForm.platform = first.value
+  } catch {
+  } finally {
+    syncAccountsLoaded.value = true
+  }
+}
+
+function closeSyncGit() {
+  if (syncing.value) return
+  showSyncGit.value = false
+}
+
+async function doSyncGit() {
+  if (syncing.value) return
+  syncErr.value = ''
+
+  const remoteURL = syncForm.remote_url.trim()
+  if (!remoteURL) {
+    const opt = gitPlatformOptions.value.find(o => o.value === syncForm.platform)
+    if (!opt || !opt.hasToken) {
+      syncErr.value = `未配置 ${GIT_PLATFORM_LABELS[syncForm.platform] || syncForm.platform} 凭据，请先设置对应环境变量，或填写已有仓库地址`
+      return
+    }
+  }
+
+  syncing.value = true
+  try {
+    const res = await api.syncGit(projectId.value, {
+      platform: syncForm.platform,
+      owner: syncForm.owner.trim() || undefined,
+      private: syncForm.private,
+      remote_url: remoteURL || undefined
+    })
+    showSyncGit.value = false
+    syncToast.value = res.created
+      ? `已创建远端仓库并推送：${res.remote_url}`
+      : `已绑定远端仓库并推送：${res.remote_url}`
+    window.setTimeout(() => { syncToast.value = '' }, 5000)
+    await loadGit()
+    await store.refreshCurrent()
+  } catch (e: any) {
+    syncErr.value = e?.message || '同步失败'
+  } finally {
+    syncing.value = false
+  }
+}
+
+
 onMounted(async () => {
   store.loadStacks().catch(() => {})
   await store.openProject(projectId.value)
   if (store.evolutions.length > 0) selectedEvo.value = store.evolutions[0]
   await loadGit()
+  if (activeTab.value === 'files') await loadFiles()
 })
 
 watch(() => route.params.id, async () => {
   design.value = null
   designErr.value = ''
+  resetWorkspace()
+  resetRunState()
+  resetPkgState()
   await store.openProject(projectId.value)
   selectedEvo.value = store.evolutions[0] || null
   await loadGit()
   if (activeTab.value === 'design') await loadDesign()
+  if (activeTab.value === 'files') await loadFiles()
+  if (activeTab.value === 'run') await enterPreview()
+  if (activeTab.value === 'package') startPkgTimer()
 })
 
 // ---------- Tabs ----------
 const tabs = [
-  { key: 'prd', label: '📄 PRD' },
+  { key: 'files', label: '📁 文件' },
+  { key: 'run', label: '🖥 预览' },
+  { key: 'package', label: '📦 打包' },
   { key: 'design', label: '🧭 设计图' },
   { key: 'diff', label: '🔀 Diff' },
   { key: 'git', label: '📜 Git Log' },
   { key: 'stack', label: '技术栈' }
 ]
-const activeTab = ref('prd')
+const activeTab = ref('files')
+
+// ---------- IDE 工作区（文件树 + 文件编辑区） ----------
+interface OpenedFile {
+  path: string
+  name: string
+  content: string
+  original: string
+  language: string
+  /** Markdown 文件是否处于预览模式 */
+  preview: boolean
+}
+
+/** 是否为可预览的 Markdown 文件 */
+function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(path)
+}
+interface TreeRow {
+  name: string
+  path: string
+  depth: number
+  isDir: boolean
+  expanded?: boolean
+}
+
+const allFiles = ref<string[]>([])
+const entryFile = ref('')
+const expandedDirs = ref<Set<string>>(new Set<string>())
+const treeLoading = ref(false)
+const fileLoading = ref(false)
+const openedFiles = ref<OpenedFile[]>([])
+const activeFilePath = ref('')
+const saving = ref(false)
+const saveMsg = ref('')
+const fileErr = ref('')
+const editorEl = ref<HTMLElement | null>(null)
+type MonacoEditor = ReturnType<typeof monaco.editor.create>
+let editor: MonacoEditor | null = null
+let suppressChange = false
+
+const currentFile = computed(() => openedFiles.value.find(f => f.path === activeFilePath.value) || null)
+const isDirty = (f: OpenedFile) => f.content !== f.original
+
+/** 当前文件是否为 Markdown */
+const currentIsMarkdown = computed(() => !!currentFile.value && isMarkdownPath(currentFile.value.path))
+/** 当前是否处于 Markdown 预览模式 */
+const currentPreview = computed(() => !!currentFile.value && currentFile.value.preview)
+/** Markdown 预览 HTML */
+const previewHtml = computed(() => renderMarkdown(currentFile.value?.content || ''))
+
+function setPreview(on: boolean) {
+  const f = currentFile.value
+  if (!f || !isMarkdownPath(f.path)) return
+  f.preview = on
+  if (!on) nextTick(() => syncEditor())
+}
+
+const treeRows = computed<TreeRow[]>(() => {
+  type Node = { name: string; path: string; isDir: boolean; children?: Node[] }
+  const roots: Node[] = []
+  const dirMap = new Map<string, Node>()
+  for (const file of allFiles.value) {
+    const parts = file.split('/')
+    let container = roots
+    let parent = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      const dirPath = parent ? `${parent}/${parts[i]}` : parts[i]
+      let node = dirMap.get(dirPath)
+      if (!node) {
+        node = { name: parts[i], path: dirPath, isDir: true, children: [] }
+        dirMap.set(dirPath, node)
+        container.push(node)
+      }
+      container = node.children!
+      parent = dirPath
+    }
+    container.push({ name: parts[parts.length - 1], path: file, isDir: false })
+  }
+  const sortNodes = (nodes: Node[]) => {
+    nodes.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1))
+    nodes.forEach(n => n.children && sortNodes(n.children))
+  }
+  sortNodes(roots)
+  const rows: TreeRow[] = []
+  const walk = (nodes: Node[], depth: number) => {
+    for (const n of nodes) {
+      if (n.isDir) {
+        const expanded = expandedDirs.value.has(n.path)
+        rows.push({ name: n.name, path: n.path, depth, isDir: true, expanded })
+        if (expanded && n.children) walk(n.children, depth + 1)
+      } else {
+        rows.push({ name: n.name, path: n.path, depth, isDir: false })
+      }
+    }
+  }
+  walk(roots, 0)
+  return rows
+})
+
+async function loadFiles() {
+  treeLoading.value = true
+  fileErr.value = ''
+  try {
+    const r = await api.listFiles(projectId.value)
+    allFiles.value = r.files || []
+    entryFile.value = r.entry || ''
+    // 默认展开启动文件所在的目录
+    const dirs = new Set<string>()
+    if (entryFile.value) {
+      const parts = entryFile.value.split('/')
+      let cur = ''
+      for (let i = 0; i < parts.length - 1; i++) {
+        cur = cur ? `${cur}/${parts[i]}` : parts[i]
+        dirs.add(cur)
+      }
+    }
+    expandedDirs.value = dirs
+    if (!currentFile.value && entryFile.value) await openFile(entryFile.value)
+  } catch (e: any) {
+    fileErr.value = e.message
+  } finally {
+    treeLoading.value = false
+  }
+}
+
+function resetWorkspace() {
+  openedFiles.value = []
+  activeFilePath.value = ''
+  allFiles.value = []
+  entryFile.value = ''
+  expandedDirs.value = new Set<string>()
+  fileErr.value = ''
+  saveMsg.value = ''
+  disposeEditor()
+}
+
+function toggleDir(path: string) {
+  const set = new Set(expandedDirs.value)
+  if (set.has(path)) set.delete(path)
+  else set.add(path)
+  expandedDirs.value = set
+}
+
+async function openFile(path: string) {
+  const exist = openedFiles.value.find(f => f.path === path)
+  if (exist) {
+    activateFile(path)
+    return
+  }
+  fileLoading.value = true
+  fileErr.value = ''
+  try {
+    const r = await api.readFile(projectId.value, path)
+    const name = r.path.split('/').pop() || r.path
+    openedFiles.value.push({
+      path: r.path,
+      name,
+      content: r.content,
+      original: r.content,
+      language: languageOf(r.path),
+      // Markdown 默认直接进入预览，方便阅读；可一键切回编辑
+      preview: isMarkdownPath(r.path)
+    })
+    activeFilePath.value = r.path
+    await nextTick()
+    mountEditor()
+    syncEditor()
+  } catch (e: any) {
+    fileErr.value = e.message
+  } finally {
+    fileLoading.value = false
+  }
+}
+
+function activateFile(path: string) {
+  if (path === activeFilePath.value) return
+  activeFilePath.value = path
+  nextTick(() => syncEditor())
+}
+
+function closeFile(path: string) {
+  const idx = openedFiles.value.findIndex(f => f.path === path)
+  if (idx < 0) return
+  const f = openedFiles.value[idx]
+  if (isDirty(f) && !window.confirm(`「${f.name}」有未保存的修改，确定关闭吗？`)) return
+  openedFiles.value.splice(idx, 1)
+  if (activeFilePath.value === path) {
+    const next = openedFiles.value[idx] || openedFiles.value[idx - 1] || null
+    activeFilePath.value = next?.path || ''
+    nextTick(() => (next ? syncEditor() : disposeEditor()))
+  }
+}
+
+function mountEditor() {
+  if (editor || !editorEl.value) return
+  editor = monaco.editor.create(editorEl.value, {
+    value: '',
+    theme: 'kilnix-dark',
+    automaticLayout: true,
+    fontSize: 13,
+    lineHeight: 20,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    minimap: { enabled: false },
+    scrollBeyondLastLine: false,
+    smoothScrolling: true,
+    tabSize: 2,
+    renderLineHighlight: 'line',
+    scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 }
+  })
+  editor.onDidChangeModelContent(() => {
+    if (suppressChange) return
+    const f = currentFile.value
+    if (f) f.content = editor!.getValue()
+  })
+  // Ctrl/Cmd + S 保存
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { saveCurrentFile() })
+}
+
+function syncEditor() {
+  const f = currentFile.value
+  if (!f) return
+  if (!editor) mountEditor()
+  if (!editor) return
+  const model = editor.getModel()
+  suppressChange = true
+  if (model) {
+    monaco.editor.setModelLanguage(model, f.language)
+    if (model.getValue() !== f.content) model.setValue(f.content)
+  } else {
+    editor.setValue(f.content)
+  }
+  suppressChange = false
+  editor.focus()
+}
+
+function disposeEditor() {
+  editor?.dispose()
+  editor = null
+}
+
+async function saveCurrentFile() {
+  const f = currentFile.value
+  if (!f || saving.value || !isDirty(f)) return
+  saving.value = true
+  fileErr.value = ''
+  try {
+    await api.saveFile(projectId.value, f.path, f.content)
+    f.original = f.content
+    saveMsg.value = '已保存'
+    setTimeout(() => { saveMsg.value = '' }, 1500)
+  } catch (e: any) {
+    fileErr.value = e.message
+  } finally {
+    saving.value = false
+  }
+}
+
+// ---------- 预览 / 测试 ----------
+const runState = ref<'stopped' | 'starting' | 'running' | 'failed'>('stopped')
+const runUrls = ref<string[]>([])
+const runLogs = ref<string[]>([])
+const runLoading = ref(false)
+const testing = ref(false)
+const testOutput = ref('')
+const testOK = ref(false)
+const previewKey = ref(0)
+const logEl = ref<HTMLElement | null>(null)
+let runTimer: number | null = null
+
+const pages = ref<{ path: string; label: string }[]>([{ path: '/', label: '首页' }])
+const selectedPage = ref('/')
+const entries = ref<{ dir: string; port: number; has_http: boolean }[]>([])
+const selectedEntry = ref('')
+const previewBase = computed(() => runUrls.value[0] || '')
+const previewSrc = computed(() => {
+  const base = previewBase.value.replace(/\/$/, '')
+  if (!base) return ''
+  const path = selectedPage.value || '/'
+  return path === '/' ? base + '/' : base + path
+})
+
+const RUN_STATE_LABELS: Record<string, string> = {
+  stopped: '未运行', starting: '启动中', running: '运行中', failed: '启动失败'
+}
+const runStateLabel = computed(() => RUN_STATE_LABELS[runState.value] || runState.value)
+const runStateCls = computed(() => ({
+  'bg-slate-800 text-slate-400': runState.value === 'stopped',
+  'bg-indigo-500/20 text-indigo-300': runState.value === 'starting',
+  'bg-emerald-500/20 text-emerald-300': runState.value === 'running',
+  'bg-red-500/20 text-red-300': runState.value === 'failed'
+}))
+
+function applyRunStatus(s: { state: 'stopped' | 'starting' | 'running' | 'failed'; urls: string[]; logs: string[]; entry?: string }) {
+  runState.value = s.state
+  runUrls.value = s.urls || []
+  runLogs.value = s.logs || []
+  if (s.entry && (s.state === 'running' || s.state === 'starting')) {
+    selectedEntry.value = s.entry
+  }
+  nextTick(() => {
+    if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight
+  })
+}
+
+async function refreshRun() {
+  try {
+    applyRunStatus(await api.runStatus(projectId.value))
+  } catch {}
+}
+
+function startRunTimer() {
+  stopRunTimer()
+  refreshRun()
+  runTimer = window.setInterval(refreshRun, 1500)
+}
+
+function stopRunTimer() {
+  if (runTimer !== null) {
+    window.clearInterval(runTimer)
+    runTimer = null
+  }
+}
+
+function resetRunState() {
+  stopRunTimer()
+  runState.value = 'stopped'
+  runUrls.value = []
+  runLogs.value = []
+  testOutput.value = ''
+  testOK.value = false
+  previewKey.value = 0
+  pages.value = [{ path: '/', label: '首页' }]
+  selectedPage.value = '/'
+  entries.value = []
+  selectedEntry.value = ''
+}
+
+async function loadPages() {
+  try {
+    const r = await api.listPages(projectId.value)
+    const list = (r.pages || []).filter(pg => pg && pg.path)
+    pages.value = list.length ? list : [{ path: '/', label: '首页' }]
+  } catch {
+    pages.value = [{ path: '/', label: '首页' }]
+  }
+  if (!pages.value.some(pg => pg.path === selectedPage.value)) selectedPage.value = '/'
+}
+
+// 进入预览：加载页面列表，未启动时自动启动
+async function enterPreview() {
+  startRunTimer()
+  await Promise.all([loadPages(), loadEntries()])
+  try {
+    const s = await api.runStatus(projectId.value)
+    applyRunStatus(s)
+    if (s.state === 'stopped') await startRun()
+  } catch {}
+}
+
+async function loadEntries() {
+  try {
+    const r = await api.runEntries(projectId.value)
+    entries.value = r.entries || []
+  } catch {
+    entries.value = []
+  }
+  if (entries.value.length > 0 && !entries.value.some(e => e.dir === selectedEntry.value)) {
+    selectedEntry.value = entries.value[0].dir
+  }
+}
+
+async function restartWithEntry() {
+  if (!selectedEntry.value) return
+  if (runState.value === 'running' || runState.value === 'starting') {
+    await stopRun()
+  }
+  await startRun()
+}
+
+async function startRun() {
+  runLoading.value = true
+  runState.value = 'starting'
+  try {
+    applyRunStatus(await api.runProject(projectId.value, selectedEntry.value || ''))
+  } catch (e: any) {
+    runState.value = 'failed'
+    runLogs.value.push('❌ ' + e.message)
+  } finally {
+    runLoading.value = false
+    startRunTimer()
+  }
+}
+
+async function stopRun() {
+  try {
+    applyRunStatus(await api.stopProject(projectId.value))
+  } catch {}
+  stopRunTimer()
+}
+
+async function runTests() {
+  testing.value = true
+  testOutput.value = ''
+  try {
+    const r = await api.testProject(projectId.value)
+    testOK.value = r.ok
+    testOutput.value = r.output || (r.ok ? '测试通过' : '测试失败')
+  } catch (e: any) {
+    testOK.value = false
+    testOutput.value = '❌ ' + e.message
+  } finally {
+    testing.value = false
+  }
+}
+
+function openPreview() {
+  if (previewSrc.value) window.open(previewSrc.value, '_blank')
+}
+
+function logLineCls(line: string) {
+  if (line.includes('❌') || line.includes('失败')) return 'text-red-400'
+  if (line.includes('✅')) return 'text-emerald-400'
+  if (line.startsWith('[')) return 'text-slate-400'
+  return 'text-slate-300'
+}
+
+// ---------- 打包 / 下载 ----------
+const pkgState = ref<'idle' | 'building' | 'success' | 'failed'>('idle')
+const pkgLogs = ref<string[]>([])
+const pkgArtifact = ref('')
+const pkgSize = ref(0)
+const pkgLoading = ref(false)
+const pkgLogEl = ref<HTMLElement | null>(null)
+let pkgTimer: number | null = null
+
+const PKG_STATE_LABELS: Record<string, string> = {
+  idle: '未打包', building: '打包中', success: '打包完成', failed: '打包失败'
+}
+const pkgStateLabel = computed(() => PKG_STATE_LABELS[pkgState.value] || pkgState.value)
+const pkgStateCls = computed(() => ({
+  'bg-slate-800 text-slate-400': pkgState.value === 'idle',
+  'bg-indigo-500/20 text-indigo-300': pkgState.value === 'building',
+  'bg-emerald-500/20 text-emerald-300': pkgState.value === 'success',
+  'bg-red-500/20 text-red-300': pkgState.value === 'failed'
+}))
+const pkgDownloadUrl = computed(() =>
+  pkgState.value === 'success' ? `/api/v1/projects/${projectId.value}/package/download` : ''
+)
+
+function applyPkgStatus(s: { state: 'idle' | 'building' | 'success' | 'failed'; logs: string[]; artifact: string; size: number }) {
+  pkgState.value = s.state
+  pkgLogs.value = s.logs || []
+  pkgArtifact.value = s.artifact || ''
+  pkgSize.value = s.size || 0
+  nextTick(() => {
+    if (pkgLogEl.value) pkgLogEl.value.scrollTop = pkgLogEl.value.scrollHeight
+  })
+}
+
+async function refreshPackage() {
+  try {
+    applyPkgStatus(await api.packageStatus(projectId.value))
+  } catch {}
+}
+
+function startPkgTimer() {
+  stopPkgTimer()
+  refreshPackage()
+  pkgTimer = window.setInterval(refreshPackage, 1500)
+}
+
+function stopPkgTimer() {
+  if (pkgTimer !== null) {
+    window.clearInterval(pkgTimer)
+    pkgTimer = null
+  }
+}
+
+function resetPkgState() {
+  stopPkgTimer()
+  pkgState.value = 'idle'
+  pkgLogs.value = []
+  pkgArtifact.value = ''
+  pkgSize.value = 0
+}
+
+async function startPackage() {
+  pkgLoading.value = true
+  pkgState.value = 'building'
+  try {
+    applyPkgStatus(await api.packageProject(projectId.value))
+  } catch (e: any) {
+    pkgState.value = 'failed'
+    pkgLogs.value.push('❌ ' + e.message)
+  } finally {
+    pkgLoading.value = false
+    startPkgTimer()
+  }
+}
+
+function formatSize(bytes: number) {
+  if (!bytes) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let i = 0
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024
+    i++
+  }
+  return `${value.toFixed(i === 0 ? 0 : 1)} ${units[i]}`
+}
+
 
 // ---------- 技术选型明细 ----------
 const CATEGORY_LABELS: Record<string, string> = {
@@ -549,6 +1475,7 @@ const groupedCustomTech = computed(() =>
 
 // ---------- Evolution selection + Diff ----------
 const selectedEvo = ref<Evolution | null>(null)
+const showHistory = ref(false)
 const diffContent = ref('')
 const diffLoading = ref(false)
 
@@ -570,6 +1497,16 @@ watch(selectedEvo, () => { if (activeTab.value === 'diff') loadDiff() })
 watch(activeTab, (v) => {
   if (v === 'diff') loadDiff()
   if (v === 'design' && !design.value && !designLoading.value) loadDesign()
+  if (v === 'files') {
+    if (allFiles.value.length === 0) loadFiles()
+    else nextTick(() => { mountEditor(); syncEditor() })
+  } else {
+    disposeEditor()
+  }
+  if (v === 'run') enterPreview()
+  else stopRunTimer()
+  if (v === 'package') startPkgTimer()
+  else stopPkgTimer()
 })
 
 // ---------- 系统详细设计图 ----------
@@ -631,38 +1568,6 @@ function diagramTypeLabel(t: string) {
   return labels[t] || t
 }
 
-// ---------- PRD ----------
-const prdContent = computed(() => {
-  // 简单实现：读最新 evolutions 里 trigger_text 附近信息
-  // 实际应该调后端 get_prd 接口
-  const lines: string[] = ['# Kilnix PRD', '']
-  if (store.current) {
-    lines.push(`name: ${store.current.name}`)
-    lines.push(`tech_stack: ${store.current.tech_stack}`)
-    if (store.current.app_type === 'web') {
-      lines.push(`frontend: ${store.current.frontend}`)
-      lines.push(`ui: ${store.current.ui}`)
-    }
-    lines.push(`description: ${store.current.description}`)
-    lines.push(`prd_version: ${store.current.current_prd_version}`)
-    lines.push(`status: ${store.current.status}`)
-    lines.push('')
-    lines.push('# 演进历史（最近 10 条）')
-    const recent = store.evolutions.slice(0, 10)
-    recent.forEach((e, i) => {
-      lines.push(`\n## [${recent.length - i}] ${e.created_at} · ${e.trigger_type}`)
-      lines.push(`> ${e.trigger_text}`)
-      if (e.changed_files) {
-        try {
-          const files = JSON.parse(e.changed_files) as string[]
-          files.forEach(f => lines.push(`  - ${f}`))
-        } catch {}
-      }
-    })
-  }
-  return lines.join('\n')
-})
-
 // ---------- Chat ----------
 interface Msg { role: 'user' | 'assistant'; content: string }
 const messages = ref<Msg[]>([])
@@ -714,6 +1619,11 @@ async function send() {
       content: `✅ 演进完成！\n• Commit: ${shortHash(evo.commit_hash)}\n• 类型: ${evo.trigger_type}\n• 变更文件: ${evo.changed_files || '(无)'}`
     })
     selectedEvo.value = store.evolutions[0] || null
+    // 演进后刷新文件树与编辑区
+    if (activeTab.value === 'files') {
+      resetWorkspace()
+      await loadFiles()
+    }
   } catch (e: any) {
     messages.value.push({ role: 'assistant', content: '❌ 演进失败: ' + e.message })
   } finally {
@@ -721,6 +1631,12 @@ async function send() {
     stopElapsed()
   }
 }
+
+onBeforeUnmount(() => {
+  disposeEditor()
+  stopRunTimer()
+  stopPkgTimer()
+})
 
 // ---------- helpers ----------
 const TRIGGER_LABELS: Record<string, string> = {
@@ -750,3 +1666,123 @@ function timeAgo(iso: string) {
   return `${Math.floor(diff / 86400)}d`
 }
 </script>
+
+<style scoped>
+/* Markdown 预览（文件编辑区） */
+.md-preview {
+  padding: 24px 28px 56px;
+  color: #cbd5e1;
+  font-size: 14px;
+  line-height: 1.8;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  word-break: break-word;
+}
+
+.md-preview :deep(h1),
+.md-preview :deep(h2),
+.md-preview :deep(h3),
+.md-preview :deep(h4),
+.md-preview :deep(h5),
+.md-preview :deep(h6) {
+  color: #e2e8f0;
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 1.6em 0 0.7em;
+}
+
+.md-preview :deep(h1) {
+  font-size: 26px;
+  border-bottom: 1px solid #1e293b;
+  padding-bottom: 10px;
+}
+
+.md-preview :deep(h2) {
+  font-size: 21px;
+  border-bottom: 1px solid #1e293b;
+  padding-bottom: 8px;
+}
+
+.md-preview :deep(h3) { font-size: 18px; }
+.md-preview :deep(h4) { font-size: 16px; }
+.md-preview :deep(h5),
+.md-preview :deep(h6) { font-size: 14px; }
+
+.md-preview :deep(p) { margin: 0.8em 0; }
+.md-preview :deep(a) { color: #818cf8; text-decoration: none; }
+.md-preview :deep(a:hover) { text-decoration: underline; }
+.md-preview :deep(strong) { color: #f1f5f9; }
+
+.md-preview :deep(ul),
+.md-preview :deep(ol) {
+  margin: 0.8em 0;
+  padding-left: 1.6em;
+}
+
+.md-preview :deep(li) { margin: 0.3em 0; }
+
+.md-preview :deep(blockquote) {
+  margin: 1em 0;
+  padding: 8px 16px;
+  border-left: 3px solid #4f46e5;
+  background: #0f172a;
+  color: #94a3b8;
+  border-radius: 0 6px 6px 0;
+}
+
+.md-preview :deep(hr) {
+  border: none;
+  border-top: 1px solid #1e293b;
+  margin: 1.6em 0;
+}
+
+.md-preview :deep(code) {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #1e293b;
+  color: #f472b6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.md-preview :deep(.md-pre) {
+  margin: 1em 0;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  overflow-x: auto;
+}
+
+.md-preview :deep(.md-pre code) {
+  padding: 0;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.md-preview :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 13px;
+}
+
+.md-preview :deep(th),
+.md-preview :deep(td) {
+  border: 1px solid #1e293b;
+  padding: 7px 10px;
+  text-align: left;
+}
+
+.md-preview :deep(th) {
+  background: #0f172a;
+  color: #e2e8f0;
+  font-weight: 600;
+}
+
+.md-preview :deep(img) {
+  max-width: 100%;
+  border-radius: 6px;
+}
+</style>

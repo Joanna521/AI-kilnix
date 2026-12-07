@@ -429,8 +429,8 @@
 
           <p class="text-xs text-slate-500">
             也可以在用户环境变量中预配置，例如
-            <code class="text-slate-400">KILNIX_GITEE_TOKEN</code> /
-            <code class="text-slate-400">KILNIX_GITHUB_TOKEN</code>，
+            <code class="text-slate-400">GITEE_TOKEN</code> /
+            <code class="text-slate-400">GITHUB_TOKEN</code>，
             重启 Kilnix Server 后生效。
           </p>
         </div>

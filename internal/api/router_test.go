@@ -75,7 +75,7 @@ func TestStaticHandlerBlocksParentEscape(t *testing.T) {
 
 func TestHealthReportsDegradedWhenDatabaseMissing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	r := Router(nil, nil, RouterOpt{})
+	r := Router(nil, nil, nil, nil, nil, RouterOpt{})
 	recorder := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	r.ServeHTTP(recorder, req)

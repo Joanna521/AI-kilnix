@@ -25,6 +25,7 @@ RUN apk add --no-cache ca-certificates tzdata \
 WORKDIR /app
 COPY --from=server /out/kilnix /usr/local/bin/kilnix
 COPY --from=web /src/web/dist /app/web/dist
+COPY config.yaml /app/config.yaml
 RUN mkdir -p /app/data /app/workspace && chown -R kilnix:kilnix /app
 
 USER kilnix
@@ -37,4 +38,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/health >/dev/null || exit 1
 
 ENTRYPOINT ["kilnix"]
-CMD ["-addr", ":8080", "-db", "/app/data/kilnix.db", "-workspace", "/app/workspace", "-web", "/app/web/dist"]
+CMD ["-config", "/app/config.yaml", "-addr", ":8080", "-db", "/app/data/kilnix.db", "-workspace", "/app/workspace", "-web", "/app/web/dist"]

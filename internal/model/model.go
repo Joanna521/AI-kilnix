@@ -7,12 +7,19 @@ import (
 	"gorm.io/gorm"
 )
 
+// 用户角色
+const (
+	RoleSuperAdmin = "super_admin" // 超管：全部功能 + 系统配置 + 对话改源码
+	RoleUser       = "user"        // 普通用户：业务功能
+)
+
 // User 用户表。单机模式下可以只有一个用户；后续接入多用户时扩展。
 type User struct {
 	ID           uint           `gorm:"primarykey" json:"id"`
 	Username     string         `gorm:"uniqueIndex;size:64;not null" json:"username"`
 	Email        string         `gorm:"uniqueIndex;size:128;not null" json:"email"`
 	PasswordHash string         `gorm:"size:255;not null" json:"-"`
+	Role         string         `gorm:"size:32;not null;default:user" json:"role"`
 	CreatedAt    time.Time      `json:"created_at"`
 	UpdatedAt    time.Time      `json:"updated_at"`
 	DeletedAt    gorm.DeletedAt `gorm:"index" json:"-"`

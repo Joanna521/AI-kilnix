@@ -27,6 +27,11 @@ func GetUserByID(id uint) (*model.User, error) {
 	return &u, nil
 }
 
+// UpdateUser 保存用户修改。
+func UpdateUser(u *model.User) error {
+	return DB.Save(u).Error
+}
+
 // CountUsers 统计用户数，用于判断是否需要初始化默认用户。
 func CountUsers() (int64, error) {
 	var n int64

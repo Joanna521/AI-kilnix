@@ -54,7 +54,7 @@ func ResolveWithin(base, rel string) (string, error) {
 	if strings.ContainsRune(rel, 0) {
 		return "", fmt.Errorf("文件路径包含非法字符")
 	}
-	if filepath.IsAbs(rel) {
+	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
 		return "", fmt.Errorf("不允许使用绝对路径: %s", rel)
 	}
 	cleaned := filepath.Clean(rel)
