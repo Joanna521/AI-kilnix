@@ -106,6 +106,115 @@ func (s *Service) ImportFromGit(req ImportFromGitRequest) (*model.Project, error
 	return p, nil
 }
 
+// ImportAllSuccess 批量导入成功的仓库。
+type ImportAllSuccess struct {
+	Name string `json:"name"`
+	ID   uint   `json:"id"`
+}
+
+// ImportAllSkipped 批量导入时略过的仓库。
+type ImportAllSkipped struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// ImportAllFailed 批量导入失败的仓库。
+type ImportAllFailed struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
+// ImportAllResult 批量导入结果汇总。
+type ImportAllResult struct {
+	Platform string             `json:"platform"`
+	Total    int                `json:"total"`
+	Imported []ImportAllSuccess `json:"imported"`
+	Skipped  []ImportAllSkipped `json:"skipped"`
+	Failed   []ImportAllFailed  `json:"failed"`
+}
+
+// ImportAllFromGit 按平台批量导入当前账号下的全部仓库，同名项目自动略过。
+func (s *Service) ImportAllFromGit(userID uint, platform string) (*ImportAllResult, error) {
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	if userID == 0 {
+		userID = 1
+	}
+	if platform == "" {
+		return nil, fmt.Errorf("请指定平台（gitee / github / gitlab / gitcode）")
+	}
+
+	// 1. 分页拉取该平台的全部仓库（最多 100 页，避免异常情况下无限循环）
+	var repos []gitops.RemoteRepo
+	for page := 1; page <= 100; page++ {
+		res, err := gitops.ListRemoteRepos(platform, "", "", page, 100)
+		if err != nil {
+			return nil, err
+		}
+		repos = append(repos, res.Repos...)
+		if !res.HasMore || len(res.Repos) == 0 {
+			break
+		}
+	}
+
+	// 2. 收集已存在的项目名（不区分大小写）
+	existing, err := s.List(userID)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(existing)+len(repos))
+	for _, p := range existing {
+		seen[strings.ToLower(p.Name)] = true
+	}
+
+	result := &ImportAllResult{
+		Platform: platform,
+		Total:    len(repos),
+		Imported: make([]ImportAllSuccess, 0),
+		Skipped:  make([]ImportAllSkipped, 0),
+		Failed:   make([]ImportAllFailed, 0),
+	}
+
+	// 3. 逐个导入，重名或目标目录已存在时略过
+	for _, r := range repos {
+		name := strings.TrimSpace(r.Name)
+		if name == "" || r.CloneURL == "" {
+			result.Failed = append(result.Failed, ImportAllFailed{Name: name, Error: "仓库缺少名称或克隆地址"})
+			continue
+		}
+		cleanName, err := safepath.CleanProjectName(name)
+		if err != nil {
+			result.Failed = append(result.Failed, ImportAllFailed{Name: name, Error: err.Error()})
+			continue
+		}
+		key := strings.ToLower(cleanName)
+		if seen[key] {
+			result.Skipped = append(result.Skipped, ImportAllSkipped{Name: name, Reason: "同名项目已存在"})
+			continue
+		}
+		if dir, err := safepath.ProjectDir(s.WorkspaceRoot, userID, cleanName); err == nil {
+			if _, statErr := os.Stat(dir); statErr == nil {
+				seen[key] = true
+				result.Skipped = append(result.Skipped, ImportAllSkipped{Name: name, Reason: "目标目录已存在"})
+				continue
+			}
+		}
+
+		p, err := s.ImportFromGit(ImportFromGitRequest{
+			UserID: userID,
+			Name:   cleanName,
+			URL:    r.CloneURL,
+		})
+		if err != nil {
+			result.Failed = append(result.Failed, ImportAllFailed{Name: name, Error: err.Error()})
+			continue
+		}
+		seen[key] = true
+		result.Imported = append(result.Imported, ImportAllSuccess{Name: p.Name, ID: p.ID})
+	}
+
+	return result, nil
+}
+
 // detectAppType 根据仓库特征文件判断应用类型。
 func detectAppType(gitPath string) string {
 	exists := func(rel string) bool {

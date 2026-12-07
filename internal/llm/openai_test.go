@@ -17,15 +17,30 @@ func TestParseJSONHandlesFencesAndProse(t *testing.T) {
 		"```json\n{\"name\":\"kilnix\"}\n```",
 		"```\n{\"name\":\"kilnix\"}\n```",
 		"好的，结果如下：\n{\"name\":\"kilnix\"}\n希望有帮助。",
+		// 尾逗号（LLM 高频）
+		"{\"name\":\"kilnix\",}",
+		// 字符串里包含逗号（不能误删）
+		"{\"name\":\"a\",\"desc\":\"hello, world\"}",
 	}
 	for _, input := range cases {
 		out.Name = ""
 		if err := parseJSON(input, &out); err != nil {
 			t.Fatalf("parseJSON(%q) 报错: %v", input, err)
 		}
-		if out.Name != "kilnix" {
-			t.Fatalf("parseJSON(%q) = %q, want kilnix", input, out.Name)
+		if out.Name != "kilnix" && out.Name != "a" {
+			t.Fatalf("parseJSON(%q) name=%q, want kilnix/a", input, out.Name)
 		}
+	}
+
+	// 数组单独测
+	var arr []struct {
+		Name string `json:"name"`
+	}
+	if err := parseJSON(`[{"name":"a",},{"name":"b",}]`, &arr); err != nil {
+		t.Fatalf("parseJSON 数组 case 报错: %v", err)
+	}
+	if len(arr) != 2 || arr[0].Name != "a" || arr[1].Name != "b" {
+		t.Fatalf("parseJSON 数组 case = %v", arr)
 	}
 }
 
@@ -33,6 +48,24 @@ func TestParseJSONRejectsGarbage(t *testing.T) {
 	var out map[string]any
 	if err := parseJSON("没有 JSON", &out); err == nil {
 		t.Fatal("期望解析失败")
+	}
+}
+
+func TestRemoveTrailingCommas(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{`{"a":1,}`, `{"a":1}`},
+		{`[1,2,]`, `[1,2]`},
+		{`[{"x":1,},]`, `[{"x":1}]`},
+		{`{"a":"有逗号,在这里","b":2,}`, `{"a":"有逗号,在这里","b":2}`}, // 字符串里的逗号不能删
+	}
+	for _, c := range cases {
+		got := removeTrailingCommas(c.in)
+		if got != c.want {
+			t.Errorf("removeTrailingCommas(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 
@@ -76,7 +109,7 @@ func TestChatDoesNotRetryClientError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, _ := NewOpenAIClient(Config{Enabled: true, BaseURL: srv.URL, Model: "m", TimeoutSec: 10})
+	client, _ := NewOpenAIClient(Config{Provider: "openai", Enabled: true, BaseURL: srv.URL, Model: "m", TimeoutSec: 10})
 	if _, err := client.Chat(context.Background(), []ChatMessage{{Role: "user", Content: "hi"}}); err == nil {
 		t.Fatal("期望返回错误")
 	}
@@ -106,7 +139,7 @@ func TestChatJSONFallsBackToPlainChat(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, _ := NewOpenAIClient(Config{Enabled: true, BaseURL: srv.URL, Model: "m", TimeoutSec: 10})
+	client, _ := NewOpenAIClient(Config{Provider: "openai", Enabled: true, BaseURL: srv.URL, Model: "m", TimeoutSec: 10})
 	var out PatchResponse
 	if err := client.ChatJSON(context.Background(), []ChatMessage{{Role: "user", Content: "go"}}, &out); err != nil {
 		t.Fatalf("ChatJSON 兜底失败: %v", err)

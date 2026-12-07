@@ -39,6 +39,13 @@ http.interceptors.response.use(
 
 export { TOKEN_KEY }
 
+// 判断错误是否为「路由未注册」类错误（响应拦截器会丢弃 err.response，这里同时兼容 message）
+function isRouteMissing(err: any): boolean {
+  const code = err?.response?.status
+  if (code === 404 || code === 405 || code === 501) return true
+  return /\b404\b|\b405\b|not found|method not allowed/i.test(String(err?.message || ''))
+}
+
 // ---------- 类型 ----------
 export interface Project {
   id: number
@@ -137,6 +144,15 @@ export interface RemoteRepoList {
   per_page: number
   has_more: boolean
   credential_source: string
+}
+
+// 按平台批量导入结果
+export interface ImportAllResult {
+  platform: string
+  total: number
+  imported: { name: string; id: number }[]
+  skipped: { name: string; reason: string }[]
+  failed: { name: string; error: string }[]
 }
 
 // Git Token 有效性检测结果
@@ -314,6 +330,60 @@ export interface SelfDevStatus {
   restarting: boolean
 }
 
+// 应用运行状态标识
+// running=运行中 / degraded=异常（部分子服务不可用）/ stopped=已停止 / unknown=未知（探测失败或加载中）
+export type AppStatusState = 'running' | 'degraded' | 'stopped' | 'unknown' | string
+
+// 内置服务可用性（runner=应用运行 / debugger=调试 / generator=代码生成）
+export interface SystemServices {
+  runner?: boolean
+  debugger?: boolean
+  generator?: boolean
+  [name: string]: boolean | undefined
+}
+
+// 应用 / 系统运行状态（首页应用卡片状态标识，定时轮询）
+// 后端可能返回系统级单实例，也可能返回多应用条目，这里统一兼容：
+// status=系统级字段名，state=应用级字段名，二者语义一致。
+export interface AppStatus {
+  name?: string
+  status?: AppStatusState
+  state?: AppStatusState
+  running?: boolean
+  pid?: number
+  uptime?: string
+  uptime_seconds?: number
+  port?: number
+  url?: string
+  version?: string
+  go_version?: string
+  memory?: string
+  memory_mb?: number
+  goroutines?: number
+  projects?: number
+  project_count?: number
+  services?: SystemServices
+  started_at?: string
+  checkedAt?: string
+  checked_at?: string
+  message?: string
+}
+
+// 系统整体运行状态（首页应用卡片右上角徽标，定时轮询）
+export interface SystemStatus extends AppStatus {
+  status: AppStatusState
+  uptime: string
+  pid: number
+  port: number
+  version: string
+}
+
+// 应用状态列表（后端可能返回 apps / status 字段，做兼容）
+export interface AppStatusList {
+  apps: AppStatus[]
+  updated_at?: string
+}
+
 // ---------- 项目 ----------
 export const api = {
   // ---------- 认证 ----------
@@ -342,6 +412,28 @@ export const api = {
 
   selfDevStatus: () =>
     http.get<any, SelfDevStatus>('/api/v1/system/selfdev', { timeout: 15000 }),
+
+  // 已注册应用的运行状态（多应用场景，首页列表使用）
+  appStatus: () =>
+    http.get<any, AppStatusList | AppStatus[]>('/api/system/apps/status', { timeout: 10000 }),
+
+  // 单个应用的运行状态
+  appStatusOf: (name: string) =>
+    http.get<any, AppStatus>(`/api/system/apps/status/${encodeURIComponent(name)}`, { timeout: 10000 }),
+
+  // 应用 / 系统整体运行状态（首页应用卡片状态标识，定时轮询）
+  // 优先访问 /api/system/app-status，若后端未注册该路由则回退到 /api/system/status
+  getAppStatus: () =>
+    http.get<any, AppStatus>('/api/system/app-status', { timeout: 10000 }).catch((err: any) => {
+      if (isRouteMissing(err)) {
+        return http.get<any, AppStatus>('/api/system/status', { timeout: 10000 })
+      }
+      throw err
+    }),
+
+  // 兼容旧命名：等价于 getAppStatus()，走 /api/system/status
+  getSystemStatus: () =>
+    http.get<any, SystemStatus>('/api/system/status', { timeout: 10000 }),
 
   listProjects: (userId = 1) =>
     http.get<any, Project[]>('/api/v1/projects', { params: { user_id: userId } }),
@@ -437,6 +529,10 @@ export const api = {
   importFromGit: (body: { url: string; name?: string; username?: string; token?: string; branch?: string; user_id?: number }) =>
     http.post<any, Project>('/api/v1/projects/import', body),
 
+  // 按平台批量导入全部仓库，同名项目由后端自动跳过（可能会 Clone 较久）
+  importAllFromGit: (body: { platform: string; user_id?: number }) =>
+    http.post<any, ImportAllResult>('/api/v1/projects/import-all', body, { timeout: 1800000 }),
+
   listRemotes: (projectId: number) =>
     http.get<any, { name: string; urls: string[] }[]>(`/api/v1/projects/${projectId}/remotes`),
 
@@ -478,4 +574,100 @@ export const api = {
   // 为未绑定应用创建/绑定远端仓库并推送
   syncGit: (projectId: number, body: SyncGitBody) =>
     http.post<any, SyncGitResult>(`/api/v1/projects/${projectId}/sync-git`, body, { timeout: 120000 })
+}
+
+// ---------- 运行状态归一化 ----------
+
+// 归一化应用 / 系统运行状态：兼容 { status: {...} } 包裹、字段别名（status/state、
+// projects/project_count、checkedAt/checked_at、memory/memory_mb、goroutines/goroutine_count）
+// 与缺省值，保证前端渲染时字段一定存在。
+export function normalizeAppStatus(res: any): AppStatus | null {
+  if (!res || typeof res !== 'object' || Array.isArray(res)) return null
+  // 兼容 { status: { status: 'running', ... } } 的包裹形式
+  const raw: any = res.status && typeof res.status === 'object' ? res.status : res
+  if (!raw || typeof raw !== 'object') return null
+
+  const services: SystemServices | undefined =
+    raw.services && typeof raw.services === 'object' ? (raw.services as SystemServices) : undefined
+  const projects =
+    typeof raw.projects === 'number' ? raw.projects
+      : typeof raw.project_count === 'number' ? raw.project_count
+        : undefined
+  const goroutines =
+    typeof raw.goroutines === 'number' ? raw.goroutines
+      : typeof raw.goroutine_count === 'number' ? raw.goroutine_count
+        : undefined
+  const checkedAt = raw.checkedAt ?? raw.checked_at ?? ''
+  const memory =
+    typeof raw.memory === 'string' ? raw.memory
+      : typeof raw.memory_mb === 'number' ? `${raw.memory_mb} MB`
+        : ''
+  const state: AppStatusState =
+    typeof raw.status === 'string' && raw.status ? raw.status
+      : typeof raw.state === 'string' && raw.state ? raw.state
+        : 'unknown'
+
+  return {
+    name: typeof raw.name === 'string' ? raw.name : '',
+    status: state,
+    state,
+    running: typeof raw.running === 'boolean' ? raw.running : state === 'running',
+    pid: typeof raw.pid === 'number' ? raw.pid : 0,
+    uptime: typeof raw.uptime === 'string' ? raw.uptime : '',
+    uptime_seconds: typeof raw.uptime_seconds === 'number' ? raw.uptime_seconds : undefined,
+    port: typeof raw.port === 'number' ? raw.port : 0,
+    url: typeof raw.url === 'string' ? raw.url : undefined,
+    version: typeof raw.version === 'string' ? raw.version : '',
+    go_version: typeof raw.go_version === 'string' ? raw.go_version : '',
+    memory,
+    memory_mb: typeof raw.memory_mb === 'number' ? raw.memory_mb : undefined,
+    goroutines,
+    projects,
+    project_count: projects,
+    services,
+    started_at: typeof raw.started_at === 'string' ? raw.started_at : undefined,
+    checkedAt,
+    checked_at: checkedAt,
+    message: typeof raw.message === 'string' ? raw.message : undefined
+  }
+}
+
+// 拉取全部已注册应用的运行状态（多应用列表使用）
+// 后端可能返回数组或 { apps: [] } / { status: [] }，这里统一归一化为数组。
+export async function fetchAppStatus(): Promise<AppStatus[]> {
+  const res: any = await api.appStatus()
+  if (Array.isArray(res)) return res as AppStatus[]
+  const list = res?.apps || res?.status || []
+  return Array.isArray(list) ? (list as AppStatus[]) : []
+}
+
+// 按应用名取单个运行状态，未找到返回 null
+export async function fetchAppStatusOf(name: string): Promise<AppStatus | null> {
+  const list = await fetchAppStatus()
+  return list.find(it => it && it.name === name) || null
+}
+
+// 拉取应用 / 系统整体运行状态（首页应用卡片状态标识使用，30s 轮询）
+// 失败时抛出异常，由调用方决定是否保留上一次数据。
+export async function getAppStatus(): Promise<AppStatus | null> {
+  const res: any = await api.getAppStatus()
+  return normalizeAppStatus(res)
+}
+
+// 兼容旧命名：等价于 getAppStatus()
+export const fetchAppStatusInfo: () => Promise<AppStatus | null> = getAppStatus
+
+// 拉取系统整体运行状态（保留旧签名，返回补齐必填字段的结构）
+export async function fetchSystemStatus(): Promise<SystemStatus | null> {
+  const res: any = await api.getSystemStatus()
+  const base = normalizeAppStatus(res)
+  if (!base) return null
+  return {
+    ...base,
+    status: base.status || 'unknown',
+    uptime: base.uptime || '',
+    pid: base.pid || 0,
+    port: base.port || 0,
+    version: base.version || ''
+  }
 }

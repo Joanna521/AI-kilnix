@@ -53,3 +53,46 @@
   .tag-fix       { @apply tag bg-amber-500/15 text-amber-400 border border-amber-500/30; }
   .tag-refactor  { @apply tag bg-fuchsia-500/15 text-fuchsia-400 border border-fuchsia-500/30; }
 }
+
+/* ---------- Monaco debugger decorations ---------- */
+.bp-glyph {
+  background-color: #ef4444;
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+  margin: 4px 0 0 6px;
+  box-shadow: 0 0 4px rgba(239, 68, 68, 0.5);
+}
+.bp-line {
+  color: #ef4444 !important;
+  font-weight: 600;
+}
+.pause-glyph {
+  background-color: #fbbf24;
+  width: 2px;
+  height: 16px;
+  margin: 0 0 0 2px;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.7);
+}
+.pause-line {
+  background-color: rgba(251, 191, 36, 0.08) !important;
+  border-left: 2px solid #fbbf24 !important;
+}
+
+/* ---------- Monaco Gutter 背景透明化 ---------- */
+.monaco-gutters { background-color: transparent !important; }
+.monaco-editor .margin { background-color: transparent !important; }
+
+/* ---------- 调试控制条按钮 ---------- */
+.dbg-btn {
+  @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium
+         border border-slate-700 text-slate-300 hover:text-slate-100 hover:border-slate-500
+         bg-slate-900/60 transition;
+}
+.dbg-btn:hover { @apply bg-slate-800; }
+.dbg-btn-danger {
+  @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium
+         border border-red-900/60 text-red-400 hover:text-red-200 hover:border-red-700
+         bg-red-500/10 transition;
+}
+.dbg-btn-danger:hover { @apply bg-red-500/20; }

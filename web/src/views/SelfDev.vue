@@ -69,19 +69,19 @@
       </section>
 
       <!-- 任务状态 -->
-      <section class="lg:col-span-2 card flex flex-col min-h-[520px]">
-        <div class="px-4 py-3 border-b border-slate-800 flex items-center gap-2">
+      <section class="lg:col-span-2 card flex flex-col h-[480px] lg:h-[560px]">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center gap-2 shrink-0">
           <Terminal class="w-4 h-4 text-indigo-400" />
           <h2 class="text-sm font-semibold">执行日志</h2>
           <button class="ml-auto text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" title="刷新" @click="refreshStatus">
             <RefreshCw class="w-3.5 h-3.5" />
           </button>
         </div>
-        <div ref="logEl" class="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed">
+        <div ref="logEl" class="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed min-h-0">
           <div v-for="(l, i) in status.logs" :key="i" class="whitespace-pre-wrap" :class="logCls(l)">{{ l }}</div>
           <div v-if="status.logs.length === 0" class="text-slate-600">暂无日志</div>
         </div>
-        <div v-if="status.summary" class="p-3 border-t border-slate-800 text-xs text-emerald-300">
+        <div v-if="status.summary" class="p-3 border-t border-slate-800 text-xs text-emerald-300 shrink-0">
           ✅ {{ status.summary }}
         </div>
       </section>
@@ -197,9 +197,15 @@ async function send() {
 }
 
 function logCls(line: string) {
-  if (line.includes('❌') || line.includes('失败')) return 'text-red-400'
+  const s = line.trimStart()
+  // 1) 严格前缀匹配（最优先，防止后续 includes 截胡）
+  if (s.startsWith('❌')) return 'text-red-400'
+  if (s.startsWith('⚠️')) return 'text-amber-400'
+  if (s.startsWith('🧭')) return 'text-indigo-300'
+  if (s.startsWith('📦') || s.startsWith('📄')) return 'text-sky-400'
+  if (s.startsWith('💬')) return 'text-slate-400 italic'
+  // 2) 成功态（允许出现在行中，所以放在前缀之后）
   if (line.includes('✅') || line.includes('🚀')) return 'text-emerald-400'
-  if (line.startsWith('[')) return 'text-slate-400'
   return 'text-slate-300'
 }
 

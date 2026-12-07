@@ -58,6 +58,35 @@ func (h *GitHandler) Import(c *gin.Context) {
 	c.JSON(http.StatusCreated, p)
 }
 
+// ImportAll 按平台批量导入当前账号下的全部仓库，同名仓库自动略过。
+// POST /api/v1/projects/import-all
+// body: { "platform": "gitee", "user_id": 1 }
+func (h *GitHandler) ImportAll(c *gin.Context) {
+	var body struct {
+		Platform string `json:"platform" binding:"required"`
+		UserID   uint   `json:"user_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	userID := body.UserID
+	if v, ok := c.Get("claims"); ok {
+		if claims, ok := v.(*auth.Claims); ok && claims.UserID != 0 {
+			userID = claims.UserID
+		}
+	}
+	if userID == 0 {
+		userID = 1
+	}
+	res, err := h.ProjectSvc.ImportAllFromGit(userID, body.Platform)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
 // parseID 解析路径中的项目 ID。
 func parseID(c *gin.Context) (uint, bool) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)

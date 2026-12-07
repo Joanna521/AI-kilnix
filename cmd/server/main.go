@@ -7,10 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/kilnix/kilnix/internal/llm"
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/repo"
+	"github.com/kilnix/kilnix/internal/service/debugger"
 	"github.com/kilnix/kilnix/internal/service/generator"
 	"github.com/kilnix/kilnix/internal/service/packager"
 	projectsvc "github.com/kilnix/kilnix/internal/service/project"
@@ -118,11 +122,12 @@ func main() {
 	// 5. 服务层
 	ps := projectsvc.New(workspace)
 	gs := generator.New(ps, llmCli, llmModelName)
-	rs := runner.New()
+	rs := runner.New(listenPort(addr))
 	pk := packager.New()
+	dm := debugger.NewManager()
 
 	// 6. 路由
-	r := api.Router(ps, gs, rs, pk, sys, api.RouterOpt{WebDir: webDir, CORSOrigin: appCfg.CORSOrigin})
+	r := api.Router(ps, gs, rs, pk, sys, dm, api.RouterOpt{WebDir: webDir, CORSOrigin: appCfg.CORSOrigin})
 
 	fmt.Printf("   ✅ Workspace: %s\n", workspace)
 	if webDir != "" {
@@ -156,4 +161,22 @@ func main() {
 		log.Printf("优雅关闭超时: %v", err)
 	}
 	fmt.Println("👋 Kilnix Server 已退出")
+}
+
+// listenPort 从监听地址字符串中提取端口号。
+// 支持 ":9000" / "localhost:9000" / "[::1]:9000" 等格式。
+// 解析失败返回 0。
+func listenPort(addr string) int {
+	if _, port, err := net.SplitHostPort(addr); err == nil {
+		if p, e := strconv.Atoi(port); e == nil && p > 0 {
+			return p
+		}
+	}
+	// 兜底：最后一个冒号后面的数字
+	if idx := strings.LastIndex(addr, ":"); idx >= 0 {
+		if p, err := strconv.Atoi(addr[idx+1:]); err == nil && p > 0 {
+			return p
+		}
+	}
+	return 0
 }

@@ -27,6 +27,8 @@ type Config struct {
 }
 
 // Default 默认配置。
+// 注意：LLM 里只保留 Provider/BaseURL/Model 这种项目级默认值；
+// MaxTokens / Timeout 由 llm.DefaultConfig() 按模型能力自动决定，用户如需覆盖请在 config.yaml 显式写。
 func Default() Config {
 	return Config{
 		Addr:       ":9000",
@@ -35,11 +37,11 @@ func Default() Config {
 		Web:        "./web/dist",
 		CORSOrigin: "*",
 		LLM: LLM{
-			Provider:  "dashscope",
-			BaseURL:   "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			Model:     "qwen4-35b-a3b",
-			MaxTokens: 8192,
-			Timeout:   300,
+			Provider: "dashscope",
+			BaseURL:  "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			Model:    "qwen4-35b-a3b",
+			// MaxTokens: 0  → llm.DefaultConfig() 按 ContextWindow 自动算
+			// Timeout:   0  → llm.DefaultConfig() 默认 300s
 		},
 	}
 }

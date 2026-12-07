@@ -4,6 +4,7 @@ import jsonWorker from 'monaco-editor/language/json/json.worker?worker'
 import cssWorker from 'monaco-editor/language/css/css.worker?worker'
 import htmlWorker from 'monaco-editor/language/html/html.worker?worker'
 import tsWorker from 'monaco-editor/language/typescript/ts.worker?worker'
+import { registerProviders, type DepFile } from './completions'
 
 // 配置 Monaco 的 Web Worker，避免 Vite 打包后丢失语言服务。
 ;(self as any).MonacoEnvironment = {
@@ -51,6 +52,24 @@ const LANG_MAP: Record<string, string> = {
 export function languageOf(path: string): string {
   const ext = path.split('.').pop()?.toLowerCase() || ''
   return LANG_MAP[ext] || 'plaintext'
+}
+
+// ---------- 全局依赖文件缓存（语言服务会从这里拿包名） ----------
+// Project.vue 在打开项目时把 go.mod / package.json / requirements.txt / pom.xml 内容塞进来
+const depCache: DepFile = {}
+export function updateDepFile(partial: Partial<DepFile>) {
+  Object.assign(depCache, partial)
+}
+export function clearDepFile() {
+  Object.assign(depCache, { goMod: undefined, packageJson: undefined, requirementsTxt: undefined, pomXml: undefined })
+}
+
+// ---------- 语言服务注册（只执行一次） ----------
+let providersRegistered = false
+export function ensureCompletionProviders() {
+  if (providersRegistered) return
+  providersRegistered = true
+  registerProviders(() => depCache)
 }
 
 export default monaco

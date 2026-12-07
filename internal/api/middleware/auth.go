@@ -12,10 +12,15 @@ import (
 )
 
 // AuthRequired 校验 Bearer Token，并把 Claims 放入上下文。
+// 浏览器发起 WebSocket 握手时无法自定义 Authorization 头，
+// 因此同时兼容查询参数 token（如 wss://host/.../ws?token=xxx）。
 func AuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		if token == "" {
+			token = strings.TrimSpace(c.Query("token"))
+		}
 		if token == "" {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "请先登录"})
 			return

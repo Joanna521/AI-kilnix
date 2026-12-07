@@ -15,6 +15,18 @@
 
         <!-- 操作区 -->
         <div class="flex items-center gap-1.5">
+          <span
+            class="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 mr-1 rounded-full border text-[11px] font-medium cursor-pointer select-none transition hover:brightness-125"
+            :class="[sysMeta.ring, sysMeta.text]"
+            :title="sysTitle"
+            @click="onSysBadgeClick"
+          >
+            <span class="relative flex w-1.5 h-1.5">
+              <span v-if="sysState === 'running'" class="absolute inline-flex w-full h-full rounded-full opacity-70 animate-ping" :class="sysMeta.dot"></span>
+              <span class="relative inline-flex w-1.5 h-1.5 rounded-full" :class="sysMeta.dot"></span>
+            </span>
+            系统 {{ sysMeta.label }}
+          </span>
           <span v-if="modelName" class="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 mr-1 rounded-full bg-white/5 border border-white/10 text-[11px] font-mono text-slate-300" title="当前使用的 AI 模型">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
             {{ modelName }}
@@ -82,7 +94,61 @@
               <div class="w-10 h-10 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
                 <Globe class="w-5 h-5 text-indigo-400" />
               </div>
-              <span class="px-2 py-0.5 rounded text-xs font-medium" :class="statusCls(p.status)">{{ statusLabel(p.status) }}</span>
+              <div class="flex flex-col items-end gap-1.5">
+                <!-- 系统运行状态标识（悬浮查看详情，点击跳转系统配置） -->
+                <div class="relative" @mouseenter="sysTipId = p.id" @mouseleave="sysTipId = null">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium cursor-pointer select-none transition hover:brightness-125"
+                    :class="[sysMeta.ring, sysMeta.text]"
+                    :title="sysTitle"
+                    @click.stop="onSysBadgeClick"
+                  >
+                    <span class="relative flex w-1.5 h-1.5">
+                      <span v-if="sysState === 'running'" class="absolute inline-flex w-full h-full rounded-full opacity-70 animate-ping" :class="sysMeta.dot"></span>
+                      <span class="relative inline-flex w-1.5 h-1.5 rounded-full" :class="sysMeta.dot"></span>
+                    </span>
+                    {{ sysMeta.label }}
+                  </button>
+
+                  <div
+                    v-if="sysTipId === p.id"
+                    class="absolute right-0 top-full mt-2 z-30 w-60 rounded-lg border border-slate-700 bg-slate-900/95 backdrop-blur-md p-3 shadow-2xl text-[11px] space-y-1.5"
+                    @click.stop
+                  >
+                    <div class="flex items-center justify-between pb-1.5 mb-1 border-b border-slate-800">
+                      <span class="text-slate-500">系统运行状态</span>
+                      <span class="font-medium" :class="sysMeta.text">{{ sysMeta.label }}</span>
+                    </div>
+                    <div v-for="row in sysDetails" :key="row.k" class="flex items-center justify-between gap-2">
+                      <span class="text-slate-500 shrink-0">{{ row.k }}</span>
+                      <span class="font-mono text-slate-200 truncate" :title="row.v">{{ row.v }}</span>
+                    </div>
+                    <div v-if="sysServices.length" class="pt-1.5 mt-1 border-t border-slate-800 space-y-1">
+                      <div v-for="svc in sysServices" :key="svc.name" class="flex items-center justify-between gap-2">
+                        <span class="text-slate-500">{{ serviceName(svc.name) }}</span>
+                        <span class="inline-flex items-center gap-1" :class="svc.ok ? 'text-emerald-300' : 'text-red-300'">
+                          <span class="w-1.5 h-1.5 rounded-full" :class="svc.ok ? 'bg-emerald-400' : 'bg-red-400'"></span>
+                          {{ svc.ok ? '可用' : '不可用' }}
+                        </span>
+                      </div>
+                    </div>
+                    <p v-if="sysError" class="text-red-300/90 leading-relaxed pt-1 border-t border-slate-800">状态获取失败，将自动重试</p>
+                    <p v-else-if="!sysStatus" class="text-slate-500 leading-relaxed pt-1 border-t border-slate-800">暂无状态数据</p>
+                    <div class="pt-1.5 mt-1 border-t border-slate-800 flex items-center justify-between">
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 transition"
+                        @click.stop="refreshSystemStatus"
+                      >
+                        <RefreshCw class="w-3 h-3" :class="sysLoading ? 'animate-spin' : ''" /> 刷新
+                      </button>
+                      <span v-if="auth.isSuperAdmin" class="text-slate-500">点击查看详情 →</span>
+                    </div>
+                  </div>
+                </div>
+                <span class="px-2 py-0.5 rounded text-xs font-medium" :class="statusCls(p.status)">{{ statusLabel(p.status) }}</span>
+              </div>
             </div>
             <h3 class="font-semibold text-slate-100 mb-1 group-hover:text-indigo-300 transition">{{ p.name }}</h3>
             <p class="text-sm text-slate-500 mb-4 line-clamp-2">{{ p.description || '暂无描述' }}</p>
@@ -126,16 +192,36 @@
               未检测到已配置凭据的 Git 账号。请先在服务器环境变量中配置 Token（GITHUB_TOKEN / GITEE_TOKEN 等），或切换到「手动输入 URL」。
             </div>
             <template v-else>
-              <div class="flex gap-1.5 flex-wrap">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex gap-1.5 flex-wrap">
+                  <button
+                    v-for="acc in repoPlatforms"
+                    :key="acc.platform"
+                    class="px-2.5 py-1 rounded-md text-[11px] border transition"
+                    :class="repoPlatform === acc.platform
+                      ? 'bg-indigo-500/15 border-indigo-500/50 text-indigo-300'
+                      : 'border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-300'"
+                    @click="switchRepoPlatform(acc.platform)"
+                  >{{ platformName(acc.platform) }}</button>
+                </div>
                 <button
-                  v-for="acc in repoPlatforms"
-                  :key="acc.platform"
-                  class="px-2.5 py-1 rounded-md text-[11px] border transition"
-                  :class="repoPlatform === acc.platform
-                    ? 'bg-indigo-500/15 border-indigo-500/50 text-indigo-300'
-                    : 'border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-300'"
-                  @click="switchRepoPlatform(acc.platform)"
-                >{{ platformName(acc.platform) }}</button>
+                  class="btn-secondary py-1 px-2.5 text-xs shrink-0"
+                  :disabled="batchImporting || !repoPlatform"
+                  title="导入该平台账号下的全部仓库，同名项目会自动跳过"
+                  @click="importAllRepos"
+                >
+                  <Loader2 v-if="batchImporting" class="w-3.5 h-3.5 animate-spin" />
+                  <Download v-else class="w-3.5 h-3.5" />
+                  {{ batchImporting ? '批量导入中...' : '导入全部' }}
+                </button>
+              </div>
+              <div v-if="batchErr" class="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-xs">{{ batchErr }}</div>
+              <div v-if="batchResult" class="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs space-y-1">
+                <p class="text-slate-300">
+                  {{ platformName(batchResult.platform) }} 共 {{ batchResult.total }} 个仓库：成功导入 {{ batchResult.imported.length }}，跳过 {{ batchResult.skipped.length }}，失败 {{ batchResult.failed.length }}
+                </p>
+                <p v-if="batchResult.skipped.length" class="text-slate-500 break-all">已跳过：{{ batchResult.skipped.map(s => s.name).join('、') }}</p>
+                <p v-if="batchResult.failed.length" class="text-red-400 break-all">失败：{{ batchResult.failed.map(f => `${f.name}（${f.error}）`).join('；') }}</p>
               </div>
               <div class="relative">
                 <Search class="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -226,27 +312,195 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { Zap, Plus, Sparkles, Globe, GitBranch, X, Loader2, ShieldCheck, Settings, Wrench, LogOut, Users, Search, Check } from 'lucide-vue-next'
+import { Zap, Plus, Sparkles, Globe, GitBranch, X, Loader2, ShieldCheck, Settings, Wrench, LogOut, Users, Search, Check, Download, RefreshCw } from 'lucide-vue-next'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { api, type CredentialStatus, type GitAccountInfo, type Project, type RemoteRepo } from '@/api'
+import { api, type AppStatus, type CredentialStatus, type GitAccountInfo, type ImportAllResult, type Project, type RemoteRepo } from '@/api'
 
 const store = useAppStore()
 const auth = useAuthStore()
 const router = useRouter()
 const modelName = ref('')
 const avatarText = computed(() => (auth.user?.username || '?').slice(0, 1).toUpperCase())
+
 onMounted(() => {
   store.loadProjects()
   store.loadStacks().catch(() => {})
   api.modelInfo().then(r => { modelName.value = r.model }).catch(() => {})
+  // 系统运行状态：首次拉取 + 定时轮询
+  refreshSystemStatus()
+  startStatusPolling()
+})
+
+onUnmounted(() => {
+  stopStatusPolling()
 })
 
 function doLogout() {
   auth.logout()
   router.replace('/login')
+}
+
+// ---------- 系统运行状态标识 ----------
+const SYS_POLL_MS = 30_000
+const sysStatus = ref<AppStatus | null>(null)
+const sysLoading = ref(false)
+const sysError = ref(false)
+const sysTipId = ref<string | number | null>(null)
+let sysTimer: ReturnType<typeof setInterval> | null = null
+
+// 后端字段可能存在多种命名，统一以宽松结构读取，避免类型不匹配
+const sysRaw = computed<Record<string, any>>(() => (sysStatus.value || {}) as Record<string, any>)
+
+async function loadAppStatus(): Promise<AppStatus | null> {
+  // 优先使用新增的 getAppStatus；兼容旧命名，避免接口未同步时页面报错
+  const client = api as unknown as {
+    getAppStatus?: () => Promise<AppStatus>
+    getSystemStatus?: () => Promise<AppStatus>
+  }
+  if (typeof client.getAppStatus === 'function') return await client.getAppStatus()
+  if (typeof client.getSystemStatus === 'function') return await client.getSystemStatus()
+  return null
+}
+
+async function refreshSystemStatus() {
+  if (sysLoading.value) return
+  sysLoading.value = true
+  try {
+    const res = await loadAppStatus()
+    sysStatus.value = res || null
+    sysError.value = false
+  } catch {
+    // 拉取失败时保留上一次数据并降级提示，不阻断应用卡片渲染
+    sysError.value = true
+  } finally {
+    sysLoading.value = false
+  }
+}
+
+function startStatusPolling() {
+  if (sysTimer) return
+  sysTimer = setInterval(refreshSystemStatus, SYS_POLL_MS)
+}
+
+function stopStatusPolling() {
+  if (sysTimer) {
+    clearInterval(sysTimer)
+    sysTimer = null
+  }
+}
+
+// 点击状态标识：立即刷新，超管可跳转到系统配置查看详情
+function onSysBadgeClick() {
+  refreshSystemStatus()
+  if (auth.isSuperAdmin) {
+    router.push('/system/config').catch(() => {})
+  }
+}
+
+type SysState = 'running' | 'degraded' | 'stopped' | 'unknown'
+
+const SYS_META: Record<SysState, { label: string; dot: string; text: string; ring: string }> = {
+  running: { label: '运行中', dot: 'bg-emerald-400', text: 'text-emerald-300', ring: 'border-emerald-500/30 bg-emerald-500/10' },
+  degraded: { label: '异常', dot: 'bg-amber-400', text: 'text-amber-300', ring: 'border-amber-500/30 bg-amber-500/10' },
+  stopped: { label: '离线', dot: 'bg-red-400', text: 'text-red-300', ring: 'border-red-500/30 bg-red-500/10' },
+  unknown: { label: '未知', dot: 'bg-slate-500', text: 'text-slate-400', ring: 'border-slate-700 bg-slate-800/60' }
+}
+
+const sysState = computed<SysState>(() => {
+  const raw = String(sysRaw.value.status || '').toLowerCase()
+  if (!raw) return 'unknown'
+  if (raw === 'running' || raw === 'ok' || raw === 'up' || raw === 'healthy') return 'running'
+  if (raw === 'degraded' || raw === 'warn' || raw === 'warning' || raw === 'partial') return 'degraded'
+  if (raw === 'stopped' || raw === 'down' || raw === 'offline' || raw === 'error') return 'stopped'
+  return 'unknown'
+})
+
+const sysMeta = computed(() => SYS_META[sysState.value])
+
+const SERVICE_LABELS: Record<string, string> = {
+  runner: 'Runner', debugger: 'Debugger', generator: 'Generator', api: 'API', db: '数据库'
+}
+const serviceName = (k: string) => SERVICE_LABELS[k] || k
+
+const sysDetails = computed(() => {
+  const s = sysRaw.value
+  const rows: { k: string; v: string }[] = []
+  if (!s || !Object.keys(s).length) return rows
+  const add = (k: string, v: unknown, fmt?: (x: any) => string) => {
+    if (v === undefined || v === null || v === '') return
+    rows.push({ k, v: fmt ? fmt(v) : String(v) })
+  }
+  add('运行时长', s.uptime, fmtUptime)
+  add('进程 PID', s.pid)
+  add('监听端口', s.port)
+  add('版本', s.version)
+  add('Go 版本', s.go_version ?? s.goVersion)
+  add('内存占用', s.memory_mb ?? s.memoryMB ?? s.memory, fmtMemory)
+  add('协程数', s.goroutines ?? s.goroutine_count)
+  add('已加载项目', s.projects ?? s.project_count ?? s.projects_count)
+  add('检测时间', s.checked_at ?? s.checkedAt, fmtTime)
+  return rows
+})
+
+const sysServices = computed(() => {
+  const raw = sysRaw.value.services
+  if (!raw) return [] as { name: string; ok: boolean }[]
+  if (Array.isArray(raw)) {
+    return raw
+      .map((it: any) => {
+        const name = String(it?.name ?? it?.key ?? '')
+        const ok = it?.ok ?? it?.alive ?? it?.up ?? (it?.status ? String(it.status).toLowerCase() === 'ok' : false)
+        return { name, ok: !!ok }
+      })
+      .filter(it => !!it.name)
+  }
+  if (typeof raw === 'object') {
+    return Object.entries(raw).map(([k, v]) => ({
+      name: k,
+      ok: v && typeof v === 'object' ? !!((v as any).ok ?? (v as any).alive ?? (v as any).up) : !!v
+    }))
+  }
+  return [] as { name: string; ok: boolean }[]
+})
+
+const sysTitle = computed(() => {
+  const rows = sysDetails.value.map(d => `${d.k}：${d.v}`)
+  return [`系统状态：${sysMeta.value.label}`, ...rows].join('\n')
+})
+
+function fmtUptime(v: unknown): string {
+  if (v === undefined || v === null || v === '') return ''
+  if (typeof v === 'number') return humanDuration(v)
+  const s = String(v)
+  if (/^\d+(\.\d+)?$/.test(s)) return humanDuration(Number(s))
+  return s
+}
+
+function humanDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const d = Math.floor(s / 86400)
+  const h = Math.floor((s % 86400) / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  if (d) return `${d} 天 ${h} 小时`
+  if (h) return `${h} 小时 ${m} 分`
+  if (m) return `${m} 分 ${s % 60} 秒`
+  return `${s} 秒`
+}
+
+function fmtMemory(v: any): string {
+  const n = Number(v)
+  if (isNaN(n)) return String(v)
+  return `${n} MB`
+}
+
+function fmtTime(v?: string) {
+  if (!v) return ''
+  const d = new Date(v)
+  if (isNaN(d.getTime())) return String(v)
+  return d.toLocaleString('zh-CN', { hour12: false })
 }
 
 const showImport = ref(false)
@@ -265,6 +519,9 @@ const repoLoading = ref(false)
 const repoErr = ref('')
 const repoPage = ref(1)
 const repoHasMore = ref(false)
+const batchImporting = ref(false)
+const batchResult = ref<ImportAllResult | null>(null)
+const batchErr = ref('')
 
 const PLATFORM_LABELS: Record<string, string> = {
   gitee: 'Gitee', github: 'GitHub', gitlab: 'GitLab', gitcode: 'GitCode'
@@ -308,6 +565,8 @@ async function switchRepoPlatform(platform: string) {
   repoItems.value = []
   repoHasMore.value = false
   repoPage.value = 1
+  batchResult.value = null
+  batchErr.value = ''
   await loadRepos()
 }
 
@@ -315,6 +574,23 @@ function loadMoreRepos() {
   if (repoLoading.value) return
   repoPage.value += 1
   loadRepos(true)
+}
+
+// 按平台批量导入全部仓库，同名项目由后端略过
+async function importAllRepos() {
+  if (!repoPlatform.value || batchImporting.value) return
+  repoPlatform.value = repoPlatform.value
+  batchImporting.value = true
+  batchErr.value = ''
+  batchResult.value = null
+  try {
+    batchResult.value = await api.importAllFromGit({ platform: repoPlatform.value })
+    await store.loadProjects()
+  } catch (e: any) {
+    batchErr.value = e?.message || '批量导入失败'
+  } finally {
+    batchImporting.value = false
+  }
 }
 
 function pickRepo(r: RemoteRepo) {
@@ -362,6 +638,8 @@ function openImport() {
   repoHasMore.value = false
   repoPage.value = 1
   repoErr.value = ''
+  batchResult.value = null
+  batchErr.value = ''
   if (!credStatus.value) {
     api.credentialStatus()
       .then(s => { credStatus.value = s })

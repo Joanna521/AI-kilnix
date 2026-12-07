@@ -24,6 +24,19 @@ export default defineConfig(({ mode }) => {
         '/api': { target: backend, changeOrigin: true },
         '/health': { target: backend, changeOrigin: true }
       }
+    },
+    build: {
+      // 将体积大且变动少的第三方库拆成独立 chunk，降低首屏体积并提升缓存命中率。
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (id.includes('monaco-editor')) return 'monaco'
+            if (/[\\/]node_modules[\\/](mermaid|cytoscape|elkjs|dagre|d3-|katex)/.test(id)) return 'diagram'
+            return 'vendor'
+          }
+        }
+      }
     }
   }
 })

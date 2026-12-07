@@ -1,4 +1,4 @@
-// Package runner 负责启动、停止、测试生成的项目。
+﻿// Package runner 负责启动、停止、测试生成的项目。
 package runner
 
 import (
@@ -55,13 +55,18 @@ type run struct {
 
 // Service 管理每个项目的运行进程。
 type Service struct {
-	mu   sync.Mutex
-	runs map[uint]*run
+	mu           sync.Mutex
+	runs         map[uint]*run
+	excludePorts map[int]bool // 这些端口已被 kilnix 本身占用，分配时自动跳过
 }
 
-// New 构造运行管理器。
-func New() *Service {
-	return &Service{runs: make(map[uint]*run)}
+// New 构造运行管理器。excludePorts 是需要排除的端口集合（通常是 kilnix 自身监听的端口）。
+func New(excludePorts ...int) *Service {
+	m := make(map[int]bool, len(excludePorts))
+	for _, p := range excludePorts {
+		m[p] = true
+	}
+	return &Service{runs: make(map[uint]*run), excludePorts: m}
 }
 
 // Start 启动项目（异步，返回当前状态）。entry 为可选的 Go 启动目标目录。
@@ -268,6 +273,8 @@ func (s *Service) launchWeb(p *model.Project, r *run, entry string) {
 				s.fail(p.ID, r, "该 Go 项目未检测到 HTTP 服务，暂不支持网页预览")
 				return
 			}
+			// 端口修正：源码里写的端口可能和 kilnix 撞了（比如硬写 :8080），这里强制替换
+			chosen.Port = s.safePort(chosen.Port, 8080)
 			dir := chosen.Dir
 			target := "./" + dir
 			runDir := root
@@ -278,15 +285,24 @@ func (s *Service) launchWeb(p *model.Project, r *run, entry string) {
 				runDir = filepath.Join(root, filepath.FromSlash(dir))
 				target = "."
 			}
+			// 改写源码里的硬编码端口（比如 ListenAndServe(":8080")），防止代码根本不读 PORT 环境变量
+			if modified := s.patchGoHardcodedPort(runDir, chosen.Port); len(modified) > 0 {
+				s.log(p.ID, r, fmt.Sprintf("[runner] 📌 已将源码硬编码端口改写为 %d: %s", chosen.Port, strings.Join(modified, ", ")))
+			}
 			s.setEntry(p.ID, r, dir)
 			s.log(p.ID, r, "[app] 启动 Go 服务（"+dir+"，go run "+target+"）...")
-			if err := s.startCmd(p.ID, r, runDir, "[app] ", "go", "run", target); err != nil {
+			if err := s.startCmdWithPort(p.ID, r, runDir, "[app] ", chosen.Port, "go", "run", target); err != nil {
 				s.fail(p.ID, r, "启动失败: "+err.Error())
 				return
 			}
 			s.addURL(p.ID, r, fmt.Sprintf("http://localhost:%d", chosen.Port))
 			s.addPort(p.ID, r, chosen.Port)
-			s.setState(p.ID, r, "running")
+			if waitPortReady(chosen.Port, 30) {
+				s.setState(p.ID, r, "running")
+			} else {
+				s.log(p.ID, r, fmt.Sprintf("[app] ⚠️ 端口 %d 在 30s 内未就绪，状态保持 starting（应用可能监听在其它端口）", chosen.Port))
+				s.setState(p.ID, r, "failed")
+			}
 			return
 		}
 		if fileExists(filepath.Join(root, "package.json")) {
@@ -294,63 +310,70 @@ func (s *Service) launchWeb(p *model.Project, r *run, entry string) {
 				s.fail(p.ID, r, "依赖安装失败: "+err.Error())
 				return
 			}
-			port := pickPort(5173)
+			port := s.pickPort(5173)
 			if err := s.startCmd(p.ID, r, root, "[app] ", "npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--strictPort"); err != nil {
 				s.fail(p.ID, r, "启动失败: "+err.Error())
 				return
 			}
 			s.addURL(p.ID, r, fmt.Sprintf("http://localhost:%d", port))
 			s.addPort(p.ID, r, port)
-			s.setState(p.ID, r, "running")
+			if waitPortReady(port, 30) {
+				s.setState(p.ID, r, "running")
+			} else {
+				s.log(p.ID, r, fmt.Sprintf("[app] ⚠️ 端口 %d 在 30s 内未就绪", port))
+				s.setState(p.ID, r, "failed")
+			}
 			return
 		}
 		s.fail(p.ID, r, "未找到可运行工程：需要 backend/、server/、frontend/、client/ 等目录，或包含 main 包的 Go 项目")
 		return
 	}
 
-	// 后端
+	// 后端（Go / Java）
 	backendPort := 0
 	if hasBackendGo {
 		runTarget := "."
 		if dirExists(filepath.Join(backendGoDir, "cmd")) {
 			runTarget = "./cmd"
 		}
-		backendPort = 8080
+		backendPort = s.pickPort(8081) // 兜底，避免和 kilnix 自己的 8080 撞
 		if entries := findGoEntries(backendGoDir); len(entries) > 0 {
 			if chosen, ok := selectGoEntry(entries, ""); ok {
 				backendPort = chosen.Port
 			}
 		}
-		s.log(p.ID, r, "[backend] 启动 Go 服务（"+filepath.Base(backendGoDir)+"，go run "+runTarget+"）...")
-		if err := s.startCmd(p.ID, r, backendGoDir, "[backend] ", "go", "run", runTarget); err != nil {
+		s.log(p.ID, r, "[backend] 启动 Go 服务（"+filepath.Base(backendGoDir)+"，go run "+runTarget+"，端口 "+strconv.Itoa(backendPort)+"）...")
+		if err := s.startCmdWithPort(p.ID, r, backendGoDir, "[backend] ", backendPort, "go", "run", runTarget); err != nil {
 			s.log(p.ID, r, "[backend] 启动失败: "+err.Error())
+			backendPort = 0
 		}
 	} else if hasBackendJava {
-		backendPort = 8080
-		s.log(p.ID, r, "[backend] 启动 Spring Boot（mvn spring-boot:run）...")
-		if err := s.startCmd(p.ID, r, backendJavaDir, "[backend] ", "mvn", "spring-boot:run"); err != nil {
+		backendPort = s.pickPort(8081)
+		s.log(p.ID, r, "[backend] 启动 Spring Boot（mvn spring-boot:run，端口 "+strconv.Itoa(backendPort)+"）...")
+		if err := s.startCmdWithPort(p.ID, r, backendJavaDir, "[backend] ", backendPort, "mvn", "spring-boot:run"); err != nil {
 			s.log(p.ID, r, "[backend] 启动失败: "+err.Error())
+			backendPort = 0
 		}
 	}
 
 	// 前端
+	frontendPort := 0
 	if hasFrontend {
 		if err := s.ensureNodeModules(p.ID, r, frontendDir); err != nil {
 			s.fail(p.ID, r, "前端依赖安装失败: "+err.Error())
 			return
 		}
-		// 安装期间用户可能已点击停止
 		if !s.active(p.ID, r) {
 			return
 		}
-		port := pickPort(5173)
-		s.log(p.ID, r, fmt.Sprintf("[frontend] 启动 Vite 开发服务器（%s）:%d ...", filepath.Base(frontendDir), port))
-		if err := s.startCmd(p.ID, r, frontendDir, "[frontend] ", "npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--strictPort"); err != nil {
+		frontendPort = s.pickPort(5173)
+		s.log(p.ID, r, fmt.Sprintf("[frontend] 启动 Vite 开发服务器（%s）:%d ...", filepath.Base(frontendDir), frontendPort))
+		if err := s.startCmd(p.ID, r, frontendDir, "[frontend] ", "npm", "run", "dev", "--", "--host", "127.0.0.1", "--port", strconv.Itoa(frontendPort), "--strictPort"); err != nil {
 			s.fail(p.ID, r, "前端启动失败: "+err.Error())
 			return
 		}
-		s.addURL(p.ID, r, fmt.Sprintf("http://localhost:%d", port))
-		s.addPort(p.ID, r, port)
+		s.addURL(p.ID, r, fmt.Sprintf("http://localhost:%d", frontendPort))
+		s.addPort(p.ID, r, frontendPort)
 	}
 
 	if backendPort > 0 {
@@ -358,8 +381,23 @@ func (s *Service) launchWeb(p *model.Project, r *run, entry string) {
 		s.addPort(p.ID, r, backendPort)
 	}
 
-	s.setState(p.ID, r, "running")
-	s.log(p.ID, r, "✅ 应用已启动")
+	// 等端口真起来了再标记 running
+	go func() {
+		timeout := 30 * time.Second
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			backendUp := backendPort == 0 || checkPort(backendPort)
+			frontendUp := frontendPort == 0 || checkPort(frontendPort)
+			if backendUp && frontendUp {
+				s.setState(p.ID, r, "running")
+				s.log(p.ID, r, "✅ 应用已启动")
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		s.setState(p.ID, r, "failed")
+		s.log(p.ID, r, "⚠️ 应用启动超时（30s 内端口未就绪），可能监听在其它端口或启动失败")
+	}()
 }
 
 func (s *Service) launchWindows(p *model.Project, r *run) {
@@ -386,8 +424,22 @@ func (s *Service) ensureNodeModules(id uint, r *run, dir string) error {
 }
 
 func (s *Service) startCmd(id uint, r *run, dir, prefix, name string, args ...string) error {
+	return s.startCmdWithPort(id, r, dir, prefix, 0, name, args...)
+}
+
+// startCmdWithPort 启动命令，并向子进程注入 PORT 环境变量（Go/Node/Python/Java 等都支持）。
+// port <= 0 时不注入 PORT。
+func (s *Service) startCmdWithPort(id uint, r *run, dir, prefix string, port int, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
+	// 继承当前环境 + 注入 PORT
+	cmd.Env = os.Environ()
+	if port > 0 {
+		cmd.Env = append(cmd.Env,
+			fmt.Sprintf("PORT=%d", port),
+			fmt.Sprintf("SERVER_PORT=%d", port),
+		)
+	}
 	w := newLineWriter(s, id, r, prefix)
 	cmd.Stdout = w
 	cmd.Stderr = w
@@ -401,6 +453,28 @@ func (s *Service) startCmd(id uint, r *run, dir, prefix, name string, args ...st
 	s.mu.Unlock()
 	go s.watch(id, r, cmd, prefix)
 	return nil
+}
+
+// checkPort 检测指定端口是否有进程在监听。
+func checkPort(port int) bool {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// waitPortReady 轮询端口直到就绪或超时（秒）。
+func waitPortReady(port, timeoutSec int) bool {
+	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
+	for time.Now().Before(deadline) {
+		if checkPort(port) {
+			return true
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return false
 }
 
 func (s *Service) watch(id uint, r *run, cmd *exec.Cmd, prefix string) {
@@ -538,9 +612,15 @@ func dirExists(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// pickPort 从 start 开始寻找可用端口。
-func pickPort(start int) int {
-	for port := start; port < start+50; port++ {
+// pickPort 从 start 开始，找一个未被监听且不在 excludePorts 里的空闲端口。
+func (s *Service) pickPort(start int) int {
+	for port := start; port < start+200; port++ {
+		if s.excludePorts[port] {
+			continue
+		}
+		if checkPort(port) {
+			continue
+		}
 		ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 		if err == nil {
 			_ = ln.Close()
@@ -548,6 +628,29 @@ func pickPort(start int) int {
 		}
 	}
 	return start
+}
+
+// safePort 确认 port 可用（三重检测）：
+//  1) 不在 kilnix 的 excludePorts 里
+//  2) 没有其他进程实际在监听（checkPort）
+//  3) net.Listen 抢一下确认能绑定（race 兜底）
+// 任一检测不通过就从 start 开始 pickPort 挑一个空闲端口。
+func (s *Service) safePort(port, start int) int {
+	if port <= 0 {
+		return s.pickPort(start)
+	}
+	if s.excludePorts[port] {
+		return s.pickPort(start)
+	}
+	if checkPort(port) {
+		return s.pickPort(start)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		return s.pickPort(start)
+	}
+	_ = ln.Close()
+	return port
 }
 
 var (
@@ -633,7 +736,7 @@ func findGoEntries(root string) []GoEntry {
 			dir = "."
 		}
 		text := string(data)
-		port := 8080
+		port := 0 // 未知，调用方用 safePort 兜底到 pickPort(8080)
 		if m := listenPortRe.FindStringSubmatch(text); len(m) == 2 {
 			if p, err := strconv.Atoi(m[1]); err == nil && p > 0 {
 				port = p
@@ -742,4 +845,68 @@ func hasNpmScript(path, name string) bool {
 	}
 	_, ok := pkg.Scripts[name]
 	return ok
+}
+
+// patchGoHardcodedPort 扫描 dir 下所有 .go 文件，把 HTTP 监听相关的硬编码端口替换成 newPort。
+// 返回被修改的相对路径列表；如果返回空说明没找到需要改写的地方。
+// 匹配模式（常见写法）：
+//   - ListenAndServe(":XXXX", ...)  /  http.ListenAndServe(":XXXX", ...)
+//   - .Run(":XXXX")                 (gin.Engine.Run)
+//   - Addr: ":XXXX"  /  Addr = ":XXXX"
+//   - net.Listen("tcp", ":XXXX")
+func (s *Service) patchGoHardcodedPort(dir string, newPort int) []string {
+	portStr := strconv.Itoa(newPort)
+	// 每个正则把源码中的硬编码端口替换成 newPort。
+	// Go regexp 不支持 PCRE 条件语法 (?(?=...))...，只用 Go 兼容的特性。
+	type rule struct {
+		re   *regexp.Regexp
+		repl string
+	}
+	rules := []rule{
+		// 1. ListenAndServe(":XXXX" ...)  — 直接字面量
+		{regexp.MustCompile(`((?:http\.)?ListenAndServe\s*\(\s*")(:)\d+(")`), "${1}:" + portStr + "${3}"},
+		// 2. .Run(":XXXX")  (gin.Engine.Run)
+		{regexp.MustCompile(`(\.Run\s*\(\s*")(:)\d+(")`), "${1}:" + portStr + "${3}"},
+		// 3. net.Listen("tcp", ":XXXX")
+		{regexp.MustCompile(`(net\.Listen\s*\(\s*"[^"]*"\s*,\s*")(:)\d+(")`), "${1}:" + portStr + "${3}"},
+		// 4. Addr 字段/赋值 — Addr: ":XXXX" 或 Addr = ":XXXX"
+		{regexp.MustCompile(`((?:\b|\.)Addr\s*[:=]\s*")(:)\d+(")`), "${1}:" + portStr + "${3}"},
+		// 5. flag 默认值 — flag.String("name", "host:XXXX", ...)  /  flag.String("name", ":XXXX", ...)
+		//    替换后保持 host 部分不变，只改端口号
+		{regexp.MustCompile(`(flag\.\w+\s*\(\s*"[^"]+"\s*,\s*")([^":]*):(\d+)(")`), "${1}${2}:" + portStr + "${4}"},
+		// 6. 变量声明 — addr := "host:XXXX"  /  defaultAddr = ":XXXX"
+		{regexp.MustCompile(`(\b(?:addr|listenAddr|httpAddr|listen|host|url|port|defaultAddr)\w*\s*[:=]\s*")([^":]*):(\d+)(")`), "${1}${2}:" + portStr + "${4}"},
+	}
+
+	var modified []string
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != dir && runnerSkipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		original := data
+		for _, r := range rules {
+			data = r.re.ReplaceAll(data, []byte(r.repl))
+		}
+		if !bytes.Equal(data, original) {
+			if err := os.WriteFile(path, data, 0644); err == nil {
+				rel, _ := filepath.Rel(dir, path)
+				modified = append(modified, filepath.ToSlash(rel))
+			}
+		}
+		return nil
+	})
+	return modified
 }

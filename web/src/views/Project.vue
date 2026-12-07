@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <div class="h-full flex flex-col">
     <!-- Top bar -->
     <header class="flex items-center gap-4 px-6 py-3 border-b border-slate-800 bg-slate-950/80 backdrop-blur shrink-0">
@@ -276,6 +276,56 @@
                   <Save class="w-3.5 h-3.5" /> {{ saving ? '保存中...' : '保存' }}
                 </button>
               </div>
+            </div>
+
+            <!-- 调试控制条：Go 项目可用 -->
+            <div
+              v-if="canDebug"
+              class="px-3 py-1.5 border-b border-slate-800 flex items-center gap-1.5 flex-wrap bg-slate-950/60"
+            >
+              <template v-if="debugState === 'disconnected' || debugState === 'failed'">
+                <button
+                  class="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
+                  :disabled="debugStarting || !currentFile"
+                  @click="startDebugging"
+                  title="以调试模式启动 Go 服务，运行到断点处暂停"
+                >
+                  <Play class="w-3 h-3" /> {{ debugStarting ? '启动中...' : '🐞 调试启动' }}
+                </button>
+              </template>
+              <template v-else>
+                <span class="px-2 py-0.5 rounded text-[11px] font-medium"
+                  :class="{
+                    'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30': debugState === 'running',
+                    'bg-amber-500/15 text-amber-400 border border-amber-500/30': debugState === 'paused',
+                    'bg-slate-500/15 text-slate-400 border border-slate-500/30': debugState !== 'running' && debugState !== 'paused'
+                  }"
+                >{{ debugState === 'running' ? '▶ 运行中' : debugState === 'paused' ? '⏸ 已暂停' : debugState }}</span>
+                <template v-if="debugState === 'paused'">
+                  <button class="dbg-btn" @click="debugContinue" title="继续运行 (F5)">
+                    <Play class="w-3 h-3" /> 继续
+                  </button>
+                  <button class="dbg-btn" @click="debugNext" title="越过当前行 (F10)">
+                    <ChevronRight class="w-3 h-3" /> 单步
+                  </button>
+                  <button class="dbg-btn" @click="debugStepInto" title="进入函数 (F11)">
+                    <Terminal class="w-3 h-3" /> 步入
+                  </button>
+                  <button class="dbg-btn" @click="debugStepOut" title="跳出函数">
+                    <ArrowLeft class="w-3 h-3" /> 步出
+                  </button>
+                </template>
+                <template v-else-if="debugState === 'running'">
+                  <button class="dbg-btn" @click="debugPause" title="暂停 (Ctrl+F5)">⏸ 暂停</button>
+                </template>
+                <button class="dbg-btn-danger" @click="stopDebugging" title="停止调试">
+                  <Square class="w-3 h-3" /> 停止
+                </button>
+                <span v-if="debugState === 'paused'" class="ml-2 text-[11px] text-amber-400 font-mono">
+                  {{ pausedFile?.split('/').pop() || pausedFile }}:{{ pausedLine }}
+                </span>
+              </template>
+              <span v-if="debugErr" class="ml-auto text-[11px] text-red-400 truncate max-w-[50%]">{{ debugErr }}</span>
             </div>
 
             <!-- Monaco 编辑器 -->
@@ -679,13 +729,16 @@ import {
   Package, Download
 } from 'lucide-vue-next'
 import mermaid from 'mermaid'
-import monaco, { languageOf } from '@/lib/monaco'
+import monaco, { languageOf, ensureCompletionProviders, updateDepFile, clearDepFile } from '@/lib/monaco'
+import { DlvClient, type Variable, type StackFrame } from '@/lib/dlv'
 import { renderMarkdown } from '@/utils/markdown'
 import { useAppStore } from '@/stores/app'
 import { api, type Evolution, type CredentialStatus, type TechComponent, type DesignResult, type CustomTechItem, type GitAccounts } from '@/api'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const store = useAppStore()
+const authStore = useAuthStore()
 const projectId = computed(() => Number(route.params.id))
 
 mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' })
@@ -874,6 +927,7 @@ onMounted(async () => {
   await store.openProject(projectId.value)
   if (store.evolutions.length > 0) selectedEvo.value = store.evolutions[0]
   await loadGit()
+  await loadDepFiles()
   if (activeTab.value === 'files') await loadFiles()
 })
 
@@ -886,6 +940,7 @@ watch(() => route.params.id, async () => {
   await store.openProject(projectId.value)
   selectedEvo.value = store.evolutions[0] || null
   await loadGit()
+  await loadDepFiles()
   if (activeTab.value === 'design') await loadDesign()
   if (activeTab.value === 'files') await loadFiles()
   if (activeTab.value === 'run') await enterPreview()
@@ -941,6 +996,26 @@ const editorEl = ref<HTMLElement | null>(null)
 type MonacoEditor = ReturnType<typeof monaco.editor.create>
 let editor: MonacoEditor | null = null
 let suppressChange = false
+
+// ---------- 调试器（dlv）相关 ----------
+const dlv = new DlvClient()
+const debugState = computed(() => dlv.state.value)
+const debugStarting = ref(false)
+const debugErr = ref('')
+const breakpoints = new Map<string, Set<number>>() // path → line numbers
+// Monaco 的 decoration 是按 model（文件）存储的，切换文件时必须按路径分别记录 id，
+// 否则旧文件的 id 无法在新 model 上移除，回到旧文件时会叠加重复的断点标记。
+const bpDecorations = new Map<string, string[]>() // path → decoration ids
+const pauseDecorations = new Map<string, string[]>() // path → decoration ids
+const pausedFile = ref('')
+const pausedLine = ref(0)
+const debugStack = ref<StackFrame[]>([])
+const debugLocals = ref<Variable[]>([])
+const debugArgs = ref<Variable[]>([])
+const goProject = ref(false) // loadDepFiles 探测到 go.mod 后置 true
+
+/** 当前项目是否是 Go 项目（能调试）：以实际探测到 go.mod 为准 */
+const canDebug = computed(() => goProject.value)
 
 const currentFile = computed(() => openedFiles.value.find(f => f.path === activeFilePath.value) || null)
 const isDirty = (f: OpenedFile) => f.content !== f.original
@@ -1095,8 +1170,44 @@ function closeFile(path: string) {
   }
 }
 
+// 预读项目依赖文件，填充 Monaco 语言服务的包名补全缓存，
+// 同时探测 go.mod 是否存在（决定调试器是否可用）。
+async function loadDepFiles() {
+  clearDepFile()
+  goProject.value = false
+  // go.mod 可能在根目录或 backend/server/api 子目录，逐个探测
+  const goModPaths = ['go.mod', 'backend/go.mod', 'server/go.mod', 'api/go.mod']
+  const otherCandidates: { key: 'packageJson' | 'requirementsTxt' | 'pomXml'; path: string }[] = [
+    { key: 'packageJson', path: 'package.json' },
+    { key: 'requirementsTxt', path: 'requirements.txt' },
+    { key: 'pomXml', path: 'pom.xml' }
+  ]
+  const readOne = async (path: string): Promise<string | null> => {
+    try {
+      const r = await api.readFile(projectId.value, path)
+      return r.content || null
+    } catch {
+      return null
+    }
+  }
+  // go.mod：命中第一个即标记为 Go 项目并写入缓存
+  for (const p of goModPaths) {
+    const content = await readOne(p)
+    if (content) {
+      goProject.value = true
+      updateDepFile({ goMod: content })
+      break
+    }
+  }
+  await Promise.all(otherCandidates.map(async c => {
+    const content = await readOne(c.path)
+    if (content) updateDepFile({ [c.key]: content })
+  }))
+}
+
 function mountEditor() {
   if (editor || !editorEl.value) return
+  ensureCompletionProviders()
   editor = monaco.editor.create(editorEl.value, {
     value: '',
     theme: 'kilnix-dark',
@@ -1118,6 +1229,34 @@ function mountEditor() {
   })
   // Ctrl/Cmd + S 保存
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { saveCurrentFile() })
+  // gutter 点击 → 断点切换
+  editor.onMouseDown((e) => {
+    if (e.target.type !== monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS &&
+        e.target.type !== monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS) return
+    const line = e.target.position?.lineNumber
+    const f = currentFile.value
+    if (!line || !f) return
+    toggleBreakpoint(f.path, line)
+  })
+  // 当暂停行变化时更新 decorations
+  dlv.onStopped = (reason) => {
+    const f = currentFile.value
+    if (f && dlv.currentFile.value === f.path) {
+      // 滚动到暂停行
+      editor?.revealLineInCenterIfOutsideViewport(dlv.currentLine.value)
+    }
+    pausedFile.value = dlv.currentFile.value
+    pausedLine.value = dlv.currentLine.value
+    debugStack.value = dlv.stack.value
+    debugLocals.value = dlv.locals.value
+    debugArgs.value = dlv.args.value
+    refreshPauseDecorations()
+  }
+  dlv.onContinued = () => {
+    pausedFile.value = ''
+    pausedLine.value = 0
+    clearPauseDecorations()
+  }
 }
 
 function syncEditor() {
@@ -1135,12 +1274,155 @@ function syncEditor() {
   }
   suppressChange = false
   editor.focus()
+  refreshCurrentFileDecorations()
 }
 
 function disposeEditor() {
   editor?.dispose()
   editor = null
+  bpDecorations.clear()
+  pauseDecorations.clear()
 }
+
+// ---------- 调试函数 ----------
+
+function toggleBreakpoint(path: string, line: number) {
+  let lines = breakpoints.get(path)
+  if (!lines) {
+    lines = new Set()
+    breakpoints.set(path, lines)
+  }
+  if (lines.has(line)) lines.delete(line)
+  else lines.add(line)
+  refreshBpDecorations(path)
+  // 如果 dlv 已连接，同步给它
+  if (dlv.state.value !== 'disconnected') {
+    const all: { File: string; Line: number }[] = []
+    for (const [fp, ls] of breakpoints) {
+      for (const ln of ls) all.push({ File: absoluteFilePath(fp), Line: ln })
+    }
+    dlv.setBreakpoints(all).catch(() => {})
+  }
+}
+
+/** 前端路径 → dlv 能识别的文件绝对路径（统一正斜杠，避免 Windows 反斜杠导致断点不命中） */
+function absoluteFilePath(rel: string): string {
+  const gp = ((store.current as any)?.git_path || '').replace(/\\/g, '/')
+  const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '')
+  return gp ? `${gp}/${clean}` : clean
+}
+
+function refreshBpDecorations(path: string) {
+  if (!editor) return
+  const f = currentFile.value
+  if (!f || f.path !== path) return
+  const lines = breakpoints.get(path) || new Set<number>()
+  const newDecos = Array.from(lines).sort((a, b) => a - b).map(line => ({
+    range: new monaco.Range(line, 1, line, 1),
+    options: {
+      glyphMarginClassName: 'bp-glyph',
+      lineNumberClassName: 'bp-line',
+      overviewRuler: { color: '#ef4444', darkColor: '#ef4444', lightColor: '#ef4444', position: monaco.editor.OverviewRulerLane.Center }
+    }
+  })) as any
+  const prev = bpDecorations.get(path) || []
+  bpDecorations.set(path, editor.deltaDecorations(prev, newDecos))
+}
+
+function refreshPauseDecorations() {
+  if (!editor) return
+  const f = currentFile.value
+  if (f && pausedFile.value !== f.path) return
+  const key = pausedFile.value || f?.path || ''
+  const line = pausedLine.value
+  const newDecos = line > 0 ? [{
+    range: new monaco.Range(line, 1, line, 1),
+    options: {
+      isWholeLine: true,
+      className: 'pause-line',
+      glyphMarginClassName: 'pause-glyph',
+      overviewRuler: { color: '#fbbf24', darkColor: '#fbbf24', lightColor: '#fbbf24', position: monaco.editor.OverviewRulerLane.Full }
+    }
+  }] : []
+  const prev = pauseDecorations.get(key) || []
+  pauseDecorations.set(key, editor.deltaDecorations(prev, newDecos as any))
+}
+
+function clearPauseDecorations() {
+  if (!editor) return
+  const key = pausedFile.value
+  if (!key) return
+  const prev = pauseDecorations.get(key) || []
+  pauseDecorations.set(key, editor.deltaDecorations(prev, [] as any))
+}
+
+async function startDebugging() {
+  debugErr.value = ''
+  debugStarting.value = true
+  try {
+    // 先调后端起 dlv
+    await fetch(`/api/v1/projects/${projectId.value}/debug/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(authStore.token ? { Authorization: `Bearer ${authStore.token}` } : {}) },
+      body: JSON.stringify({})
+    }).then(r => r.ok ? r.json() : r.json().then((j: any) => { throw new Error(j.error || '启动失败') }))
+    // WS 连过去
+    await dlv.connect(projectId.value, authStore.token)
+    // 下发断点
+    const all: { File: string; Line: number }[] = []
+    for (const [fp, ls] of breakpoints) {
+      for (const ln of ls) all.push({ File: absoluteFilePath(fp), Line: ln })
+    }
+    if (all.length > 0) await dlv.setBreakpoints(all)
+    // 跑起来
+    await dlv.continue()
+  } catch (e: any) {
+    debugErr.value = e?.message || '调试启动失败'
+  } finally {
+    debugStarting.value = false
+  }
+}
+
+async function stopDebugging() {
+  dlv.disconnect()
+  // 停后端
+  try {
+    await fetch(`/api/v1/projects/${projectId.value}/debug/stop`, {
+      method: 'POST',
+      headers: authStore.token ? { Authorization: `Bearer ${authStore.token}` } : {}
+    })
+  } catch {}
+  pausedFile.value = ''; pausedLine.value = 0
+  debugStack.value = []; debugLocals.value = []; debugArgs.value = []
+  clearPauseDecorations()
+}
+
+async function debugContinue() {
+  try { await dlv.continue() } catch (e: any) { debugErr.value = e.message }
+}
+async function debugNext() {
+  try { await dlv.stepOver() } catch (e: any) { debugErr.value = e.message }
+}
+async function debugStepInto() {
+  try { await dlv.stepInto() } catch (e: any) { debugErr.value = e.message }
+}
+async function debugStepOut() {
+  try { await dlv.stepOut() } catch (e: any) { debugErr.value = e.message }
+}
+async function debugPause() {
+  try { await dlv.pause() } catch (e: any) { debugErr.value = e.message }
+}
+
+/** 切文件时刷新 decorations（断点只在当前 model 显示） */
+function refreshCurrentFileDecorations() {
+  const f = currentFile.value
+  if (f) {
+    refreshBpDecorations(f.path)
+    // 如果暂停在当前文件
+    if (pausedFile.value === f.path && pausedLine.value > 0) refreshPauseDecorations()
+  }
+}
+
 
 async function saveCurrentFile() {
   const f = currentFile.value
@@ -1634,6 +1916,8 @@ async function send() {
 
 onBeforeUnmount(() => {
   disposeEditor()
+  clearDepFile()
+  dlv.disconnect()
   stopRunTimer()
   stopPkgTimer()
 })

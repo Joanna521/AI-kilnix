@@ -6,6 +6,7 @@ require (
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-git/go-git/v5 v5.19.4
 	github.com/goccy/go-yaml v1.19.2
+	github.com/gorilla/websocket v1.5.3
 	github.com/spf13/cobra v1.8.1
 	golang.org/x/crypto v0.60.0
 	gorm.io/driver/sqlite v1.6.0

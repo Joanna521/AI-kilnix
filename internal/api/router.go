@@ -14,6 +14,7 @@ import (
 	"github.com/kilnix/kilnix/internal/api/middleware"
 	"github.com/kilnix/kilnix/internal/repo"
 	"github.com/kilnix/kilnix/internal/safepath"
+	"github.com/kilnix/kilnix/internal/service/debugger"
 	"github.com/kilnix/kilnix/internal/service/generator"
 	"github.com/kilnix/kilnix/internal/service/packager"
 	projectsvc "github.com/kilnix/kilnix/internal/service/project"
@@ -36,7 +37,7 @@ type RouterOpt struct {
 }
 
 // Router 构建 Gin 引擎并挂载所有路由。
-func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, pk *packager.Service, sys *system.Service, opt RouterOpt) *gin.Engine {
+func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, pk *packager.Service, sys *system.Service, dm *debugger.Manager, opt RouterOpt) *gin.Engine {
 	r := gin.Default()
 	_ = r.SetTrustedProxies(nil)
 
@@ -84,6 +85,9 @@ func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, p
 	v1 := r.Group("/api/v1")
 	ah := handlers.NewAuthHandler()
 	v1.POST("/auth/login", ah.Login) // 公开：登录
+	sysh := handlers.NewSystemHandler(sys)
+	// 公开：系统状态快照（未登录场景下的健康探测/登录页轮询，返回结构与受保护接口一致）
+	v1.GET("/system/status", sysh.Status)
 
 	// 以下接口需要登录
 	api := v1.Group("")
@@ -120,18 +124,25 @@ func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, p
 		api.POST("/projects/:id/test", rh.Test)      // 运行测试 / 构建
 		api.GET("/projects/:id/entries", rh.Entries) // 可选 Go 启动目标
 
+		dh := handlers.NewDebugHandler(dm, rs)
+		api.POST("/projects/:id/debug/start", dh.Start)  // 启动 dlv 调试
+		api.POST("/projects/:id/debug/stop", dh.Stop)    // 停止调试
+		api.GET("/projects/:id/debug/status", dh.Status) // 调试会话状态
+		api.GET("/projects/:id/debug/ws", dh.WS)         // WebSocket ↔ dlv TCP 桥（JSON-RPC 透传）
+
 		pkh := handlers.NewPackageHandler(ps, pk)
 		api.POST("/projects/:id/package", pkh.Start)            // 开始打包
 		api.GET("/projects/:id/package", pkh.Status)            // 打包状态与日志
 		api.GET("/projects/:id/package/download", pkh.Download) // 下载打包产物
 
 		gith := handlers.NewGitHandler(ps)
-		api.GET("/git/credentials", gith.Credentials) // 环境变量凭据探测（只返回布尔值）
-		api.GET("/git/accounts", gith.Accounts)       // 环境变量中的 Git 账号信息
-		api.GET("/git/repos", gith.ListRepos)         // 已配置账号下的仓库列表（导入时选择）
-		api.GET("/git/overview", gith.Overview)       // 应用仓库目录与远端绑定状态
-		api.POST("/git/token/test", gith.TestToken)   // 检测 Token 是否有效
-		api.POST("/projects/import", gith.Import)     // 从 Gitee/GitHub 导入
+		api.GET("/git/credentials", gith.Credentials)    // 环境变量凭据探测（只返回布尔值）
+		api.GET("/git/accounts", gith.Accounts)          // 环境变量中的 Git 账号信息
+		api.GET("/git/repos", gith.ListRepos)            // 已配置账号下的仓库列表（导入时选择）
+		api.GET("/git/overview", gith.Overview)          // 应用仓库目录与远端绑定状态
+		api.POST("/git/token/test", gith.TestToken)      // 检测 Token 是否有效
+		api.POST("/projects/import", gith.Import)        // 从 Gitee/GitHub 导入
+		api.POST("/projects/import-all", gith.ImportAll) // 按平台批量导入全部仓库（同名略过）
 		api.POST("/projects/:id/remotes", gith.AddRemote)
 		api.GET("/projects/:id/remotes", gith.ListRemotes)
 		api.POST("/projects/:id/push", gith.Push)          // 推送到远端
@@ -139,7 +150,6 @@ func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, p
 		api.GET("/projects/:id/branch", gith.CurrentBranch)
 
 		// 超管专属：系统配置 + 对话改源码
-		sysh := handlers.NewSystemHandler(sys)
 		api.GET("/system/model", sysh.ModelInfo) // 当前使用的模型（所有登录用户可见）
 
 		super := api.Group("/system")
@@ -151,6 +161,18 @@ func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, p
 			super.GET("/selfdev", sysh.SelfDevStatus)
 			super.POST("/selfdev", sysh.SelfDevStart)
 		}
+	}
+
+	// --- 系统运行状态（首页应用卡片右上角状态徽标）---
+	// 受保护的 /api 分组：与 /api/v1 共用同一套鉴权中间件（AuthRequired），
+	// 同时兼容前端以 /api/system/status（不带 v1 前缀）方式调用。
+	// /api/system/app-status 为首页卡片状态标识的首选路径（web/src/api/index.ts 的 getAppStatus），
+	// /api/system/status 作为旧命名回退，两者返回结构完全一致。
+	apiRoot := r.Group("/api")
+	apiRoot.Use(middleware.AuthRequired())
+	{
+		apiRoot.GET("/system/app-status", sysh.GetAppStatus) // 应用运行状态：进程存活/端口监听/uptime/PID/版本/内存/协程数/内置服务可用性
+		apiRoot.GET("/system/status", sysh.SystemStatus)     // 系统运行状态（旧命名，等价于 app-status）
 	}
 
 	// --- 前端静态文件（挂在所有 API 之后） ---

@@ -1,6 +1,7 @@
 # Kilnix 服务配置（非密钥）
 # 密钥只使用环境变量：DASHSCOPE_API_KEY、GITHUB_TOKEN
-addr: ":8080"
+# 默认使用 9000，把 8080 留给生成项目的后端服务
+addr: ":9000"
 db: "./data/kilnix.db"
 workspace: "./workspace"
 web: "./web/dist"
@@ -10,5 +11,5 @@ llm:
   provider: dashscope
   base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
   model: qwen4-35b-a3b
-  max_tokens: 8192
+  # max_tokens / context_window 由模型自动确定（128K 上下文 → 16K 输出）
   timeout: 300
