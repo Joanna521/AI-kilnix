@@ -111,7 +111,6 @@
                     key）</button>
                 </div>
               </template>
-              <span class="text-[10px] text-slate-600 mt-0.5 block">加密存 SQLite；只有改了才会覆盖原 key</span>
             </div>
             <div class="flex items-end gap-2">
               <button class="btn-secondary !py-1.5 text-xs" :disabled="!card.base_url || !card.model || card._testing"
@@ -162,23 +161,20 @@
           </div>
 
           <!-- 卡片 footer：开关 + 主用 -->
-          <div class="flex items-center gap-3 px-5 py-3 border-t border-slate-800/40 bg-slate-900/30">
-            <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <div class="flex items-center gap-6 px-5 py-3 border-t border-slate-800/40 bg-slate-900/30">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none relative">
               <input type="checkbox" v-model="card.enabled" class="sr-only peer" />
-              <span class="w-8 h-4 rounded-full bg-slate-700 peer-checked:bg-emerald-500/70 relative transition">
-                <span
-                  class="absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white shadow transition peer-checked:translate-x-4"></span>
-              </span>
-              <span class="text-xs text-slate-400">有效</span>
+              <!-- 背景条 + 圆圈 都是 peer 的直接兄弟, peer-checked 才能穿透 -->
+              <span class="w-8 h-4 rounded-full bg-slate-700 peer-checked:bg-emerald-500/70 transition"></span>
+              <span class="absolute top-0 left-0.5 w-3 h-3 mt-0.5 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 pointer-events-none"></span>
+              <span class="text-xs text-slate-400 ml-1">有效</span>
             </label>
-            <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none relative">
               <input type="checkbox" :checked="card.main" :disabled="!card.enabled" class="sr-only peer"
                 @change="setMain(idx)" />
-              <span class="w-8 h-4 rounded-full bg-slate-700 peer-checked:bg-amber-500/70 relative transition">
-                <span
-                  class="absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white shadow transition peer-checked:translate-x-4"></span>
-              </span>
-              <span class="text-xs text-slate-400">主用（失败时回退到后续供应商）</span>
+              <span class="w-8 h-4 rounded-full bg-slate-700 peer-checked:bg-amber-500/70 transition" :class="{ 'opacity-40 pointer-events-none': !card.enabled }"></span>
+              <span class="absolute top-0 left-0.5 w-3 h-3 mt-0.5 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 pointer-events-none" :class="{ 'opacity-40': !card.enabled }"></span>
+              <span class="text-xs text-slate-400 ml-1" :class="{ 'opacity-40': !card.enabled }">主用（失败时回退到后续供应商）</span>
             </label>
           </div>
         </div>
