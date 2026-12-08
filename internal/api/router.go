@@ -160,6 +160,10 @@ func Router(ps *projectsvc.Service, gs *generator.Service, rs *runner.Service, p
 			super.POST("/restart", sysh.Restart)
 			super.GET("/selfdev", sysh.SelfDevStatus)
 			super.POST("/selfdev", sysh.SelfDevStart)
+			super.GET("/self-files", sysh.SelfFiles)
+			super.GET("/self-file", sysh.SelfRead)
+			super.GET("/models", sysh.ListModels)           // 前端点"刷新模型列表"按钮时调用
+			super.POST("/test-provider", sysh.TestProvider) // 前端点"测试连接"按钮时调用
 		}
 	}
 

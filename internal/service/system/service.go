@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,22 +32,52 @@ type Options struct {
 	LLM        appconfig.LLM
 }
 
-// Config 系统配置（目前包含 LLM 设置）。
-type Config struct {
+// ProviderConfig 系统配置里单个供应商项。
+type ProviderConfig struct {
+	Name     string `json:"name"`
 	Provider string `json:"provider"`
 	BaseURL  string `json:"base_url"`
 	Model    string `json:"model"`
-	APIKey   string `json:"api_key"`
+	APIKey   string `json:"api_key,omitempty"` // 前端传入，保存后不再回显
+	Priority int    `json:"priority"`
+	Main     bool   `json:"main"`
+	Enabled  bool   `json:"enabled"`
+}
+
+// Config 系统配置（目前包含 LLM 设置）。
+// Providers 是多供应商列表；老单字段迁移后写入 providers。
+type Config struct {
+	Providers []ProviderConfig `json:"providers"`
+	// === 向后兼容老单供应商字段 ===
+	Provider string `json:"provider,omitempty"`
+	BaseURL  string `json:"base_url,omitempty"`
+	Model    string `json:"model,omitempty"`
+	APIKey   string `json:"api_key,omitempty"`
+}
+
+// PublicProvider 返回脱敏的单个供应商。
+type PublicProvider struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	BaseURL  string `json:"base_url"`
+	Model    string `json:"model"`
+	HasKey   bool   `json:"has_key"`
+	KeyHint  string `json:"key_hint"`
+	Priority int    `json:"priority"`
+	Main     bool   `json:"main"`
+	Enabled  bool   `json:"enabled"`
 }
 
 // PublicConfig 返回给前端的配置（密钥脱敏）。
 type PublicConfig struct {
+	Providers []PublicProvider `json:"providers"`
+	// === 旧字段兼容 ===
 	Provider  string `json:"provider"`
 	BaseURL   string `json:"base_url"`
 	Model     string `json:"model"`
 	HasKey    bool   `json:"has_key"`
 	KeyHint   string `json:"key_hint"`
-	KeySource string `json:"key_source"` // config | env:DASHSCOPE_API_KEY | none
+	KeySource string `json:"key_source"`
 }
 
 // Service 超管系统服务。
@@ -76,49 +107,173 @@ func abs(p string) string {
 	return p
 }
 
+// RepoRoot 返回 kilnix 源码根目录。
+func (s *Service) RepoRoot() string { return s.opts.RepoRoot }
+
 func (s *Service) configPath() string {
 	return filepath.Join(s.opts.DataDir, "system_config.json")
 }
 
 // LoadConfig 合并 config.yaml 与系统配置覆盖文件。
 func (s *Service) LoadConfig() Config {
-	def := llm.DefaultConfig()
+	cfg := Config{}
+
+	// 1) 以 config.yaml 的 LLM.Providers 为基底
 	base := s.opts.LLM
-	if base.Provider != "" {
-		def.Provider = base.Provider
+	if len(base.Providers) > 0 {
+		for _, p := range base.Providers {
+			enabled := true
+			if p.Enabled != nil {
+				enabled = *p.Enabled
+			}
+			cfg.Providers = append(cfg.Providers, ProviderConfig{
+				Name:     p.Name,
+				Provider: p.Provider,
+				BaseURL:  p.BaseURL,
+				Model:    p.Model,
+				APIKey:   p.APIKey,
+				Priority: p.Priority,
+				Main:     p.Main,
+				Enabled:  enabled,
+			})
+		}
+	} else if base.Provider != "" {
+		// 老 config.yaml 单字段兼容
+		cfg.Providers = []ProviderConfig{{
+			Name:     base.Provider,
+			Provider: base.Provider,
+			BaseURL:  base.BaseURL,
+			Model:    base.Model,
+			Priority: 1,
+			Main:     true,
+			Enabled:  true,
+		}}
 	}
-	if base.BaseURL != "" {
-		def.BaseURL = base.BaseURL
-	}
-	if base.Model != "" {
-		def.Model = base.Model
-	}
-	cfg := Config{Provider: def.Provider, BaseURL: def.BaseURL, Model: def.Model, APIKey: def.APIKey}
+
+	// 2) 系统覆盖文件（data/config.json）优先级更高
 	data, err := os.ReadFile(s.configPath())
-	if err != nil {
-		return cfg
+	if err == nil {
+		var saved Config
+		if json.Unmarshal(data, &saved) == nil {
+			// 新格式（providers）→ 直接用
+			if len(saved.Providers) > 0 {
+				cfg.Providers = saved.Providers
+			} else {
+				// 老格式（单字段）→ 迁移
+				migrated := fromSingle(saved)
+				if migrated != nil {
+					cfg.Providers = migrated
+				}
+			}
+		}
 	}
-	var saved Config
-	if json.Unmarshal(data, &saved) != nil {
-		return cfg
+
+	// 3) 兜底：Providers 还是空，用环境变量 DASHSCOPE_API_KEY + DefaultConfig
+	if len(cfg.Providers) == 0 {
+		if key := os.Getenv("DASHSCOPE_API_KEY"); key != "" {
+			cfg.Providers = []ProviderConfig{{
+				Name:     "阿里 DashScope",
+				Provider: "dashscope",
+				BaseURL:  "https://dashscope.aliyuncs.com/compatible-mode/v1",
+				Model:    "qwen4-35b-a3b",
+				APIKey:   key,
+				Priority: 1,
+				Main:     true,
+				Enabled:  true,
+			}}
+		}
 	}
-	if saved.Provider != "" {
-		cfg.Provider = saved.Provider
-	}
-	if saved.BaseURL != "" {
-		cfg.BaseURL = saved.BaseURL
-	}
-	if saved.Model != "" {
-		cfg.Model = saved.Model
-	}
-	if saved.APIKey != "" {
-		cfg.APIKey = saved.APIKey
+
+	// 4) 归一化：按 Priority 排序 + 补 Main
+	sortProviders(cfg.Providers)
+	ensureMain(cfg.Providers)
+
+	// 5) 填兼容字段（取第一个 enabled 的 main）
+	if main := mainProvider(cfg.Providers); main != nil {
+		cfg.Provider = main.Provider
+		cfg.BaseURL = main.BaseURL
+		cfg.Model = main.Model
+		cfg.APIKey = main.APIKey
 	}
 	return cfg
 }
 
+// sortProviders 按 Priority 升序排列；相同 Priority 保持原顺序。
+func sortProviders(ps []ProviderConfig) {
+	sort.SliceStable(ps, func(i, j int) bool { return ps[i].Priority < ps[j].Priority })
+}
+
+// ensureMain 保证至少有一个 Main。如果都没设，Priority 最小的变成 Main。
+func ensureMain(ps []ProviderConfig) {
+	if len(ps) == 0 {
+		return
+	}
+	for _, p := range ps {
+		if p.Main && p.Enabled {
+			return
+		}
+	}
+	// 找第一个 enabled 的，设 Main
+	for i := range ps {
+		if ps[i].Enabled {
+			ps[i].Main = true
+			return
+		}
+	}
+	// 全禁用了 → 第一个强制 Main
+	ps[0].Main = true
+	ps[0].Enabled = true
+}
+
+func mainProvider(ps []ProviderConfig) *ProviderConfig {
+	for i := range ps {
+		if ps[i].Main && ps[i].Enabled {
+			return &ps[i]
+		}
+	}
+	for i := range ps {
+		if ps[i].Enabled {
+			return &ps[i]
+		}
+	}
+	if len(ps) > 0 {
+		return &ps[0]
+	}
+	return nil
+}
+
+// fromSingle 把老单字段迁移为 Providers。
+func fromSingle(old Config) []ProviderConfig {
+	if old.Provider == "" && old.BaseURL == "" && old.Model == "" {
+		return nil
+	}
+	return []ProviderConfig{{
+		Name:     appconfig.FirstNonEmpty(old.Provider, "default"),
+		Provider: old.Provider,
+		BaseURL:  old.BaseURL,
+		Model:    old.Model,
+		APIKey:   old.APIKey,
+		Priority: 1,
+		Main:     true,
+		Enabled:  true,
+	}}
+}
+
 // SaveConfig 持久化超管在界面上修改的配置。
 func (s *Service) SaveConfig(cfg Config) error {
+	// 只保存 Providers（老字段丢弃）
+	if len(cfg.Providers) == 0 {
+		if migrated := fromSingle(cfg); migrated != nil {
+			cfg.Providers = migrated
+		}
+	}
+	sortProviders(cfg.Providers)
+	ensureMain(cfg.Providers)
+	cfg.Provider = ""
+	cfg.BaseURL = ""
+	cfg.Model = ""
+	cfg.APIKey = ""
+
 	if err := os.MkdirAll(s.opts.DataDir, 0o755); err != nil {
 		return err
 	}
@@ -132,21 +287,38 @@ func (s *Service) SaveConfig(cfg Config) error {
 // PublicConfig 返回脱敏配置。
 func (s *Service) PublicConfig() PublicConfig {
 	cfg := s.LoadConfig()
-	return PublicConfig{
-		Provider:  cfg.Provider,
-		BaseURL:   cfg.BaseURL,
-		Model:     cfg.Model,
-		HasKey:    cfg.APIKey != "",
-		KeyHint:   maskKey(cfg.APIKey),
+	out := PublicConfig{
 		KeySource: s.keySource(),
 	}
+	for _, p := range cfg.Providers {
+		out.Providers = append(out.Providers, PublicProvider{
+			Name:     p.Name,
+			Provider: p.Provider,
+			BaseURL:  p.BaseURL,
+			Model:    p.Model,
+			HasKey:   p.APIKey != "",
+			KeyHint:  maskKey(p.APIKey),
+			Priority: p.Priority,
+			Main:     p.Main,
+			Enabled:  p.Enabled,
+		})
+	}
+	// 兼容老字段（给还没升级的前端用）
+	if main := mainProvider(cfg.Providers); main != nil {
+		out.Provider = main.Provider
+		out.BaseURL = main.BaseURL
+		out.Model = main.Model
+		out.HasKey = main.APIKey != ""
+		out.KeyHint = maskKey(main.APIKey)
+	}
+	return out
 }
 
 // keySource 返回当前 API Key 的来源，便于前端展示。
 func (s *Service) keySource() string {
-	if data, err := os.ReadFile(s.configPath()); err == nil {
-		var saved Config
-		if json.Unmarshal(data, &saved) == nil && saved.APIKey != "" {
+	cfg := s.LoadConfig()
+	for _, p := range cfg.Providers {
+		if p.APIKey != "" {
 			return "config"
 		}
 	}
@@ -156,38 +328,39 @@ func (s *Service) keySource() string {
 	return "none"
 }
 
-// LLMConfig 生成当前生效的 LLM 配置。
-// 合并顺序：llm.DefaultConfig() 作为基础 → config.yaml 的 opts.LLM 覆盖非零字段
-func (s *Service) LLMConfig() llm.Config {
-	// 以 DefaultConfig 为基础（模型默认上下文窗口、默认 max_tokens）
-	out := llm.DefaultConfig()
-
-	// config.yaml 显式写了的字段才覆盖（0 表示"用默认"）
-	if s.opts.LLM.Provider != "" && s.opts.LLM.Provider != "auto" {
-		out.Provider = s.opts.LLM.Provider
-	}
-	if s.opts.LLM.BaseURL != "" {
-		out.BaseURL = s.opts.LLM.BaseURL
-	}
-	if s.opts.LLM.Model != "" {
-		out.Model = s.opts.LLM.Model
-	}
-	if s.opts.LLM.MaxTokens > 0 {
-		out.MaxTokens = s.opts.LLM.MaxTokens
-	}
-	if s.opts.LLM.Timeout > 0 {
-		out.TimeoutSec = s.opts.LLM.Timeout
-	}
-
-	// 再用系统配置覆盖（如果有用户在前端改过 LLM 设置）
+// LLMConfigs 返回按优先级排好序、且有 API Key 的候选配置列表。
+// 主用那项排最前；调用时逐个尝试，失败回退下一个。
+func (s *Service) LLMConfigs() []llm.Config {
 	cfg := s.LoadConfig()
-	if cfg.APIKey != "" {
-		out.APIKey = cfg.APIKey
+	def := llm.DefaultConfig()
+	var out []llm.Config
+	for _, p := range cfg.Providers {
+		if !p.Enabled {
+			continue
+		}
+		c := def // DefaultConfig 带默认上下文窗口、MaxTokens、TimeoutSec
+		c.Provider = p.Provider
+		c.BaseURL = p.BaseURL
+		c.Model = p.Model
+		c.APIKey = llm.LookupAPIKey(p.Provider, p.APIKey)
+		if c.APIKey != "" {
+			c.Enabled = true
+		}
+		out = append(out, c)
 	}
-	if out.APIKey != "" || out.BaseURL != "" {
-		out.Enabled = true
+	// 全空兜底
+	if len(out) == 0 {
+		out = append(out, def)
 	}
 	return out
+}
+
+// LLMConfig 返回当前主用的 LLM 配置（向后兼容老代码）。
+func (s *Service) LLMConfig() llm.Config {
+	if cs := s.LLMConfigs(); len(cs) > 0 {
+		return cs[0]
+	}
+	return llm.DefaultConfig()
 }
 
 // SystemStatus 返回运行时状态快照，供前端展示。

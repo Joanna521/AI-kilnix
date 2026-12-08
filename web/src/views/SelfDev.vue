@@ -18,9 +18,53 @@
       </div>
     </header>
 
-    <main class="flex-1 min-h-0 max-w-6xl w-full mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-5 gap-4">
+    <main class="flex-1 min-h-0 max-w-7xl w-full mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-7 gap-4">
+      <!-- 源码文件树 -->
+      <aside class="lg:col-span-2 card flex flex-col h-[480px] lg:h-[560px]">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center gap-2 shrink-0">
+          <FolderGit class="w-4 h-4 text-sky-400" />
+          <h2 class="text-sm font-semibold">源码文件</h2>
+          <button class="ml-auto text-slate-500 hover:text-slate-300 p-1 rounded hover:bg-slate-800" title="刷新" @click="loadFiles">
+            <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': treeLoading }" />
+          </button>
+        </div>
+        <div class="flex-1 min-h-0 flex">
+          <div class="w-1/2 overflow-y-auto border-r border-slate-800">
+            <div v-if="treeLoading" class="px-4 py-4 text-xs text-slate-500">加载中...</div>
+            <div v-else-if="treeRows.length === 0" class="px-4 py-8 text-xs text-slate-600 text-center">暂无文件</div>
+            <button
+              v-for="row in treeRows"
+              :key="row.path"
+              type="button"
+              class="w-full text-left px-2 py-1 text-xs flex items-center gap-1 rounded transition truncate"
+              :class="currentFile?.path === row.path
+                ? 'bg-indigo-500/15 text-indigo-200'
+                : row.isDir ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-800 text-slate-400'"
+              :style="{ paddingLeft: row.depth * 12 + 8 + 'px' }"
+              @click="row.isDir ? toggleDir(row.path) : openFile(row.path)"
+            >
+              <ChevronRight v-if="row.isDir" class="w-3 h-3 shrink-0 transition-transform" :class="{ 'rotate-90': row.expanded }" />
+              <ChevronRight v-else class="w-3 h-3 shrink-0 opacity-0" />
+              <File class="w-3.5 h-3.5 shrink-0 opacity-60" v-if="!row.isDir" />
+              <Folder class="w-3.5 h-3.5 shrink-0 text-amber-400/80" v-else />
+              <span class="truncate">{{ row.name }}</span>
+            </button>
+          </div>
+          <!-- 文件预览 -->
+          <div class="w-1/2 min-h-0 flex flex-col" v-if="currentFile">
+            <div class="px-3 py-1.5 border-b border-slate-800 text-[11px] font-mono text-slate-400 truncate flex items-center gap-1 shrink-0">
+              <File class="w-3 h-3" /> {{ currentFile.path }}
+            </div>
+            <pre class="flex-1 overflow-auto p-2 font-mono text-[11px] leading-relaxed text-slate-300 whitespace-pre-wrap break-all">{{ currentFile.content }}</pre>
+          </div>
+          <div v-else class="w-1/2 flex items-center justify-center text-xs text-slate-600">
+            点击左侧文件预览
+          </div>
+        </div>
+      </aside>
+
       <!-- 对话区 -->
-      <section class="lg:col-span-3 card flex flex-col min-h-[520px]">
+      <section class="lg:col-span-3 card flex flex-col min-h-[480px]">
         <div class="px-4 py-3 border-b border-slate-800 flex items-center gap-2">
           <MessageSquare class="w-4 h-4 text-fuchsia-400" />
           <h2 class="text-sm font-semibold">升级对话</h2>
@@ -98,7 +142,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { ArrowLeft, Wrench, MessageSquare, Bot, Send, Loader2, Terminal, RefreshCw, Cpu } from 'lucide-vue-next'
+import { ArrowLeft, Wrench, MessageSquare, Bot, Send, Loader2, Terminal, RefreshCw, Cpu, FolderGit, File, Folder, ChevronRight } from 'lucide-vue-next'
 import { api, type SelfDevStatus } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 
@@ -137,6 +181,7 @@ const stateCls = computed(() => ({
 onMounted(async () => {
   api.modelInfo().then(r => { activeModel.value = r.model }).catch(() => {})
   await refreshStatus()
+  await loadFiles()
   if (status.value.state === 'running') startPolling()
   if (status.value.state === 'success' && status.value.restarting) startOverlay()
 })
@@ -228,5 +273,84 @@ async function waitForServer() {
   }
   upgrading.value = false
   overlayHint.value = '重启超时，请手动刷新页面'
+}
+
+// --- 源码文件树 ---
+interface TreeRow { name: string; path: string; depth: number; isDir: boolean; expanded?: boolean }
+interface OpenedFile { path: string; content: string }
+
+const treeLoading = ref(false)
+const allFiles = ref<string[]>([])
+const expandedDirs = ref<Set<string>>(new Set(['cmd', 'internal', 'web', 'web/src']))
+const currentFile = ref<OpenedFile | null>(null)
+
+async function loadFiles() {
+  treeLoading.value = true
+  try {
+    const r = await api.selfFiles()
+    allFiles.value = r.files || []
+  } catch {
+    allFiles.value = []
+  } finally {
+    treeLoading.value = false
+  }
+}
+
+const treeRows = computed<TreeRow[]>(() => {
+  type Node = { name: string; path: string; isDir: boolean; children?: Node[] }
+  const roots: Node[] = []
+  const dirMap = new Map<string, Node>()
+  for (const file of allFiles.value) {
+    const parts = file.split('/')
+    let container = roots
+    let parent = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      const dirPath = parent ? `${parent}/${parts[i]}` : parts[i]
+      let node = dirMap.get(dirPath)
+      if (!node) {
+        node = { name: parts[i], path: dirPath, isDir: true, children: [] }
+        dirMap.set(dirPath, node)
+        container.push(node)
+      }
+      container = node.children!
+      parent = dirPath
+    }
+    container.push({ name: parts[parts.length - 1], path: file, isDir: false })
+  }
+  const sortNodes = (nodes: Node[]) => {
+    nodes.sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1))
+    nodes.forEach(n => n.children && sortNodes(n.children))
+  }
+  sortNodes(roots)
+  const rows: TreeRow[] = []
+  const walk = (nodes: Node[], depth: number) => {
+    for (const n of nodes) {
+      if (n.isDir) {
+        const expanded = expandedDirs.value.has(n.path)
+        rows.push({ name: n.name, path: n.path, depth, isDir: true, expanded })
+        if (expanded && n.children) walk(n.children, depth + 1)
+      } else {
+        rows.push({ name: n.name, path: n.path, depth, isDir: false })
+      }
+    }
+  }
+  walk(roots, 0)
+  return rows
+})
+
+function toggleDir(path: string) {
+  const set = new Set(expandedDirs.value)
+  if (set.has(path)) set.delete(path)
+  else set.add(path)
+  expandedDirs.value = set
+}
+
+async function openFile(path: string) {
+  try {
+    const r = await api.selfRead(path)
+    currentFile.value = { path: r.path, content: r.content }
+  } catch {
+    currentFile.value = { path, content: '（无法读取）' }
+  }
 }
 </script>

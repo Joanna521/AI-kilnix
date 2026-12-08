@@ -4,8 +4,8 @@ import { fileURLToPath, URL } from 'node:url'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  // 后端服务地址：优先读取 VITE_API_BASE，开发环境默认使用本地 8080 端口
-  const backend = env.VITE_API_BASE || 'http://localhost:8080'
+  // 后端服务地址：优先读取 VITE_API_BASE，开发环境默认使用本地 9000 端口
+  const backend = env.VITE_API_BASE || 'http://localhost:9000'
 
   return {
     plugins: [vue()],

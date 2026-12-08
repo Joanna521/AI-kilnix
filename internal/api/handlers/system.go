@@ -1,18 +1,35 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/kilnix/kilnix/internal/llm"
 	"github.com/kilnix/kilnix/internal/service/system"
 )
+
+// selfIgnoredDirs 系统源码文件树额外忽略的目录（在 ignoredDirs 基础上）。
+var selfIgnoredDirs = map[string]bool{
+	".git": true, "node_modules": true, "dist": true, "build": true,
+	"target": true, ".idea": true, ".vscode": true, "__pycache__": true,
+	".next": true, ".cache": true, "vendor": true,
+	// kilnix 运行时产物
+	"workspace": true, "data": true, "logs": true, "tmp": true,
+}
 
 // SystemHandler 超管系统配置与系统升级。
 type SystemHandler struct {
@@ -87,9 +104,139 @@ func (h *SystemHandler) GetConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"config": h.Svc.PublicConfig()})
 }
 
-// SaveConfig 保存系统配置
+// SaveConfig 保存系统配置（支持多供应商）。
 // PUT /api/v1/system/config
+//
+// 请求体：
+//   新格式: { providers: [{ name, provider, base_url, model, api_key?, priority, main, enabled }] }
+//   老格式: { provider, base_url, model, api_key } （自动迁移为单个 provider）
 func (h *SystemHandler) SaveConfig(c *gin.Context) {
+	var body struct {
+		Providers []system.ProviderConfig `json:"providers"`
+		// 老字段兼容
+		Provider string `json:"provider"`
+		BaseURL  string `json:"base_url"`
+		Model    string `json:"model"`
+		APIKey   string `json:"api_key"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	cfg := system.Config{}
+	if len(body.Providers) > 0 {
+		// 新格式
+		cfg.Providers = body.Providers
+	} else {
+		// 老格式 → 迁移为单个 Provider
+		if body.Provider == "" && body.BaseURL == "" && body.Model == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请至少配置一个供应商"})
+			return
+		}
+		cfg.Providers = []system.ProviderConfig{{
+			Name:     firstNonEmpty(body.Provider, "default"),
+			Provider: body.Provider,
+			BaseURL:  body.BaseURL,
+			Model:    body.Model,
+			APIKey:   body.APIKey,
+			Priority: 1,
+			Main:     true,
+			Enabled:  true,
+		}}
+	}
+
+	if err := h.Svc.SaveConfig(cfg); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"config": h.Svc.PublicConfig()})
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// ListModels 用供应商给的 base_url + api_key 调 /v1/models，返回可用模型列表。
+// GET /api/v1/system/models?base_url=xxx&api_key=yyy&provider=dashscope
+// 只在用户需要"刷新模型列表"按钮时调用，不写盘。
+func (h *SystemHandler) ListModels(c *gin.Context) {
+	baseURL := strings.TrimRight(strings.TrimSpace(c.Query("base_url")), "/")
+	apiKey := strings.TrimSpace(c.Query("api_key"))
+	provider := strings.TrimSpace(c.Query("provider"))
+	if baseURL == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 base_url"})
+		return
+	}
+
+	// Ollama 本地免 key
+	if apiKey == "" && provider != "ollama" && provider != "llama" && provider != "local" {
+		// keyring fallback
+		apiKey = llm.LookupAPIKey(provider, "")
+	}
+
+	// 组装完整 URL
+	url := baseURL
+	if strings.HasSuffix(url, "/v1") {
+		url = url + "/models"
+	} else if !strings.Contains(url, "/models") {
+		url = url + "/v1/models"
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "请求模型列表失败: " + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		c.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("供应商返回 %d: %s", resp.StatusCode, string(body[:min(200, len(body))]))})
+		return
+	}
+
+	// 解析 OpenAI 风格 { "data": [ {"id": "gpt-4o", ...} ] }
+	var parsed struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID      string `json:"id"`
+			Object  string `json:"object"`
+			OwnedBy string `json:"owned_by"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "供应商返回格式异常"})
+		return
+	}
+
+	models := make([]string, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		if m.Object == "model" && m.ID != "" {
+			models = append(models, m.ID)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"models": models})
+}
+
+// TestProvider 测试供应商连通性（打一条 /v1/chat/completions 空对话）。
+// POST /api/v1/system/test-provider
+func (h *SystemHandler) TestProvider(c *gin.Context) {
 	var body struct {
 		Provider string `json:"provider"`
 		BaseURL  string `json:"base_url"`
@@ -100,24 +247,20 @@ func (h *SystemHandler) SaveConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	cfg := h.Svc.LoadConfig()
-	if body.Provider != "" {
-		cfg.Provider = body.Provider
-	}
-	if body.BaseURL != "" {
-		cfg.BaseURL = body.BaseURL
-	}
-	if body.Model != "" {
-		cfg.Model = body.Model
-	}
-	if body.APIKey != "" {
-		cfg.APIKey = body.APIKey
-	}
-	if err := h.Svc.SaveConfig(cfg); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	if body.BaseURL == "" || body.Model == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url 和 model 必填"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"config": h.Svc.PublicConfig()})
+	if body.APIKey == "" {
+		body.APIKey = llm.LookupAPIKey(body.Provider, "")
+	}
+
+	ok, latency, errMsg := llm.TestConnection(body.Provider, body.BaseURL, body.Model, body.APIKey)
+	if ok {
+		c.JSON(http.StatusOK, gin.H{"ok": true, "latency_ms": latency})
+	} else {
+		c.JSON(http.StatusOK, gin.H{"ok": false, "error": errMsg})
+	}
 }
 
 // Restart 编译并平滑重启系统
@@ -488,4 +631,99 @@ func uptimeFromStartedAt(startedAt string) (string, float64) {
 		}
 	}
 	return "", 0
+}
+
+// SelfFiles 返回 kilnix 自身源码的文件树（供系统升级页面左侧展示）。
+// GET /api/v1/system/self-files
+func (h *SystemHandler) SelfFiles(c *gin.Context) {
+	root := h.Svc.RepoRoot()
+	if root == "" {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "源码根目录不可用"})
+		return
+	}
+	files := make([]string, 0, 128)
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info.IsDir() {
+			if path != root && selfIgnoredDirs[info.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// 只暴露源码 / 配置 / 前端资产（二进制 / 产物 / lock 文件跳过）
+		name := info.Name()
+		if skipSelfFile(name) {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		files = append(files, filepath.ToSlash(rel))
+		return nil
+	})
+	sort.Strings(files)
+	c.JSON(http.StatusOK, gin.H{"files": files, "root": filepath.ToSlash(root)})
+}
+
+// SelfRead 读取 kilnix 自身源码的单个文件。
+// GET /api/v1/system/self-file?path=xxx
+func (h *SystemHandler) SelfRead(c *gin.Context) {
+	root := h.Svc.RepoRoot()
+	if root == "" {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "源码根目录不可用"})
+		return
+	}
+	rel := strings.TrimSpace(strings.ReplaceAll(c.Query("path"), "\\", "/"))
+	if rel == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "缺少 path"})
+		return
+	}
+	full, err := safePath(root, rel)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	info, err := os.Stat(full)
+	if err != nil || info.IsDir() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "文件不存在"})
+		return
+	}
+	if info.Size() > 1024*1024 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "文件超过 1MB"})
+		return
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if !utf8.Valid(data) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "二进制文件不可查看"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"path":    filepath.ToSlash(filepath.Clean(rel)),
+		"content": string(data),
+		"size":    info.Size(),
+	})
+}
+
+// skipSelfFile 过滤不该在文件树中出现的产物文件。
+func skipSelfFile(name string) bool {
+	switch {
+	case strings.HasSuffix(name, ".exe"), strings.HasSuffix(name, ".dll"), strings.HasSuffix(name, ".so"), strings.HasSuffix(name, ".dylib"):
+		return true
+	case strings.HasSuffix(name, ".test"), strings.HasSuffix(name, "_test.go"):
+		return false // 测试文件保留
+	case strings.HasSuffix(name, ".sum"):
+		return true // go.sum / package-lock / yarn.lock 等
+	case name == "go.sum", name == "package-lock.json", name == "yarn.lock", name == "pnpm-lock.yaml":
+		return true
+	case strings.HasPrefix(name, ".DS_Store"), strings.HasPrefix(name, "Thumbs.db"):
+		return true
+	}
+	return false
 }

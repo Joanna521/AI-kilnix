@@ -313,7 +313,40 @@ export interface LoginResult {
 }
 
 // 系统配置（超管）
+export interface ProviderCard {
+  name: string
+  provider: string
+  base_url: string
+  model: string
+  api_key?: string // 前端传入，保存后不再回显
+  priority: number
+  main: boolean
+  enabled: boolean
+  // 前端临时字段（不写盘）
+  _models?: string[]
+  _refreshModels?: boolean
+  _newModel?: string
+  _testing?: boolean
+  _testOk?: boolean
+  _testLatency?: number
+  _testErr?: string
+}
+
+export interface PublicProvider {
+  name: string
+  provider: string
+  base_url: string
+  model: string
+  has_key: boolean
+  key_hint: string
+  priority: number
+  main: boolean
+  enabled: boolean
+}
+
 export interface SystemConfig {
+  providers: PublicProvider[]
+  // 兼容老字段
   provider: string
   base_url: string
   model: string
@@ -401,8 +434,14 @@ export const api = {
   getSystemConfig: () =>
     http.get<any, { config: SystemConfig }>('/api/v1/system/config'),
 
-  saveSystemConfig: (body: { provider?: string; base_url?: string; model?: string; api_key?: string }) =>
+  saveSystemConfig: (body: { providers?: ProviderCard[]; provider?: string; base_url?: string; model?: string; api_key?: string }) =>
     http.put<any, { config: SystemConfig }>('/api/v1/system/config', body),
+
+  listModels: (provider: string, base_url: string, api_key?: string) =>
+    http.get<any, { models: string[] }>('/api/v1/system/models', { params: { provider, base_url, api_key } }),
+
+  testProvider: (provider: string, base_url: string, model: string, api_key?: string) =>
+    http.post<any, { ok: boolean; latency_ms?: number; error?: string }>('/api/v1/system/test-provider', { provider, base_url, model, api_key }),
 
   restartSystem: () =>
     http.post<any, { restarting: boolean }>('/api/v1/system/restart', {}),
@@ -412,6 +451,12 @@ export const api = {
 
   selfDevStatus: () =>
     http.get<any, SelfDevStatus>('/api/v1/system/selfdev', { timeout: 15000 }),
+
+  selfFiles: () =>
+    http.get<any, { files: string[]; root: string }>('/api/v1/system/self-files', { timeout: 15000 }),
+
+  selfRead: (path: string) =>
+    http.get<any, { path: string; content: string; size: number }>('/api/v1/system/self-file', { params: { path } }),
 
   // 已注册应用的运行状态（多应用场景，首页列表使用）
   appStatus: () =>
