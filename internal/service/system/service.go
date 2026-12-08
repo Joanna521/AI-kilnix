@@ -280,16 +280,18 @@ func (s *Service) SaveConfig(cfg Config) error {
 	ensureMain(cfg.Providers)
 
 	// 把 api_key 加密写进 SQLite DB；清空后再存 config.json（永不存明文）
+	// 约定：空字符串 = 跳过（保留 DB 原有 key）；"__DELETE__" 开头 = 删除
 	for i := range cfg.Providers {
-		pk := strings.TrimSpace(cfg.Providers[i].APIKey)
-		if pk != "" {
-			if err := SaveProviderKey(cfg.Providers[i].Provider, pk, s.opts.DataDir); err != nil {
+		raw := strings.TrimSpace(cfg.Providers[i].APIKey)
+		switch {
+		case raw == "":
+			// 用户没改 → 跳过，保留 DB 里原 key
+		case strings.HasPrefix(raw, "__DELETE__"):
+			// 显式删除
+			_ = SaveProviderKey(cfg.Providers[i].Provider, "", s.opts.DataDir)
+		default:
+			if err := SaveProviderKey(cfg.Providers[i].Provider, raw, s.opts.DataDir); err != nil {
 				return fmt.Errorf("保存 %s 的密钥失败: %w", cfg.Providers[i].Provider, err)
-			}
-		} else {
-			// 用户留空 → 删 DB 里的旧 key（避免残留）
-			if err := SaveProviderKey(cfg.Providers[i].Provider, "", s.opts.DataDir); err != nil {
-				// 删失败不阻塞保存（比如 DB 没初始化时）
 			}
 		}
 		cfg.Providers[i].APIKey = "" // 清空，永不进 config.json

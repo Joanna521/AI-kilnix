@@ -318,12 +318,14 @@ export interface ProviderCard {
   provider: string
   base_url: string
   model: string
-  models?: string[]       // 手动维护的可用模型列表
-  api_key?: string
+  models?: string[]
+  api_key?: string          // 前端输入的新 key（改了才写）
   priority: number
   main: boolean
   enabled: boolean
-  // 前端临时字段（不写盘）
+  // 前端临时状态（不写盘）
+  _storedMask?: string      // 后端返回的 key_hint (sk-xxxx****yyyy)
+  _editingKey?: boolean     // 是否正在编辑 key
   _newModel?: string
   _testing?: boolean
   _testOk?: boolean
