@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/repo"
@@ -38,7 +39,6 @@ func ensureMasterKey(dataDir string) ([]byte, error) {
 			masterKeyErr = fmt.Errorf("创建 secret 目录失败: %w", err)
 			return
 		}
-		// 生成
 		masterKey = make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, masterKey); err != nil {
 			masterKeyErr = err
@@ -95,6 +95,7 @@ func decryptKey(key, ciphertextB64 string) (string, error) {
 }
 
 // SaveProviderKey 把明文 key 加密后存入 DB；空字符串表示删除。
+// 真正的原子 Upsert：ON CONFLICT(provider) DO UPDATE。
 func SaveProviderKey(provider, plaintext, dataDir string) error {
 	if repo.DB == nil {
 		return errors.New("数据库未初始化")
@@ -110,9 +111,11 @@ func SaveProviderKey(provider, plaintext, dataDir string) error {
 	if err != nil {
 		return err
 	}
-	// upsert
 	pk := model.ProviderKey{Provider: provider, KeyCipher: cipher}
-	return repo.DB.Save(&pk).Error
+	return repo.DB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "provider"}},
+		DoUpdates: clause.AssignmentColumns([]string{"key_cipher", "updated_at"}),
+	}).Create(&pk).Error
 }
 
 // LoadProviderKey 从 DB 读取并解密；找不到返回 ("", nil)。
