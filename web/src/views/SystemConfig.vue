@@ -157,29 +157,14 @@
       <!-- 底部操作 -->
       <section class="card p-5 flex items-center justify-between flex-wrap gap-3">
         <div class="text-xs text-slate-500">
-          密钥优先级：卡片上显式填写 → Windows 凭据管理器（TargetName = <span class="font-mono">供应商编码_API_KEY</span>）→ 环境变量
+          API Key 加密存 SQLite，唯一可信源；永不明文落盘 config.yaml / config.json
         </div>
         <div class="flex gap-2">
           <button class="btn-secondary" :disabled="saving" @click="load">
             <RefreshCw class="w-4 h-4" /> 重新加载
           </button>
-          <button class="btn-secondary" :disabled="saving" @click="save">
+          <button class="btn-primary" :disabled="saving" @click="save">
             {{ saving ? '保存中...' : '保存配置' }}
-          </button>
-          <button class="btn-primary" :disabled="saving || restarting" @click="saveAndRestart">
-            <Power class="w-4 h-4" /> 保存并重启
-          </button>
-        </div>
-      </section>
-
-      <section class="card p-5">
-        <h2 class="text-base font-semibold flex items-center gap-2 mb-2"><RefreshCw class="w-4 h-4 text-indigo-400" /> 平滑重启</h2>
-        <p class="text-xs text-slate-500 leading-relaxed">
-          系统会编译当前源码并交给守护脚本启动新进程，当前进程退出后立即接管端口，页面自动重连，无需手动启动服务。
-        </p>
-        <div class="flex justify-end mt-4">
-          <button class="btn-secondary" :disabled="restarting" @click="doRestart">
-            <RefreshCw class="w-4 h-4" :class="{ 'animate-spin': restarting }" /> {{ restarting ? '重启中...' : '立即重启系统' }}
           </button>
         </div>
       </section>
@@ -193,19 +178,12 @@
     <!-- 提示 -->
     <div v-if="err" class="fixed bottom-6 right-6 max-w-md p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-xs z-30 shadow-lg">{{ err }}</div>
     <div v-if="msg" class="fixed bottom-6 right-6 max-w-md p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs z-30 shadow-lg">{{ msg }}</div>
-
-    <!-- 升级重连遮罩 -->
-    <div v-if="upgrading" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur flex flex-col items-center justify-center text-center px-6">
-      <Loader2 class="w-10 h-10 text-indigo-400 animate-spin mb-4" />
-      <p class="text-sm text-slate-200">系统正在平滑重启</p>
-      <p class="text-xs text-slate-500 mt-1">{{ overlayHint }}</p>
-    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { ArrowLeft, Settings, Bot, Power, RefreshCw, Loader2, Plus, ChevronUp, ChevronDown, Trash2, Zap, Check, X } from 'lucide-vue-next'
+import { ArrowLeft, Settings, Bot, RefreshCw, Plus, ChevronUp, ChevronDown, Trash2, Zap, Check, X } from 'lucide-vue-next'
 import { api, type SystemConfig, type ProviderCard } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 
@@ -234,9 +212,6 @@ const defaultBaseUrlMap: Record<string, string> = {
 const pub = ref<SystemConfig | null>(null)
 const cards = ref<ProviderCard[]>([])
 const saving = ref(false)
-const restarting = ref(false)
-const upgrading = ref(false)
-const overlayHint = ref('正在编译并启动新版本，请稍候...')
 const err = ref('')
 const msg = ref('')
 let msgTimer: number | null = null
@@ -397,46 +372,5 @@ async function save() {
   } finally {
     saving.value = false
   }
-}
-
-async function saveAndRestart() {
-  await save()
-  if (err.value) return
-  await doRestart()
-}
-
-async function doRestart() {
-  if (restarting.value) return
-  restarting.value = true
-  err.value = ''
-  try {
-    await api.restartSystem()
-    startOverlay()
-  } catch (e: any) {
-    err.value = e.message || '重启失败'
-  } finally {
-    restarting.value = false
-  }
-}
-
-function startOverlay() {
-  upgrading.value = true
-  overlayHint.value = '正在编译并启动新版本，页面会自动重连...'
-  waitForServer()
-}
-
-async function waitForServer() {
-  for (let i = 0; i < 90; i++) {
-    await new Promise(r => setTimeout(r, 1000))
-    try {
-      const resp = await fetch('/health', { cache: 'no-store' })
-      if (resp.ok) {
-        location.reload()
-        return
-      }
-    } catch {}
-  }
-  upgrading.value = false
-  overlayHint.value = '重启超时，请手动刷新页面'
 }
 </script>
