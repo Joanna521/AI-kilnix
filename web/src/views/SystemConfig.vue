@@ -183,23 +183,6 @@
           </div>
         </div>
       </section>
-
-      <!-- 底部操作 -->
-      <section class="card p-5 flex items-center justify-between flex-wrap gap-3">
-
-        <div class="flex gap-2">
-          <button class="btn-primary" :disabled="saving" @click="save">
-            {{ saving ? '保存中...' : '保存配置' }}
-          </button>
-        </div>
-      </section>
-
-      <section class="card p-5">
-        <h2 class="text-base font-semibold mb-2">账号</h2>
-        <p class="text-xs text-slate-500">当前登录：<span class="text-slate-300">{{ auth.user?.username }}</span>（{{
-          auth.roleLabel
-          }}）</p>
-      </section>
     </main>
 
     <!-- 提示 -->
@@ -304,19 +287,22 @@
   }
 
   function addProvider() {
-    const nextPri = (cards.value.reduce((m, c) => Math.max(m, c.priority), 0) || 0) + 1
-    cards.value.push({
+    const newCard: ProviderCard = {
       name: '新供应商',
       provider: 'custom',
       base_url: '',
       model: '',
       models: [],
-      priority: nextPri,
+      priority: 1,
       main: false,
       enabled: true,
       api_key: '',
+      _storedMask: '',
+      _editingKey: true,
       _newModel: ''
-    })
+    }
+    cards.value.unshift(newCard) // 插到最前
+    renumberPriority()           // 全部重排
   }
 
   function removeProvider(idx: number) {
