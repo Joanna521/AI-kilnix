@@ -79,10 +79,11 @@
           <!-- 卡片 body -->
           <div class="px-5 py-4 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label class="text-[11px] text-slate-500 mb-1 block">类型</label>
-              <select v-model="card.provider" class="input !py-1.5 text-sm">
-                <option v-for="p in providerOptions" :key="p.value" :value="p.value">{{ p.label }}</option>
-              </select>
+              <label class="text-[11px] text-slate-500 mb-1 block">供应商名称</label>
+              <input :list="'providerList_' + idx" v-model="card.provider" @change="onProviderChange(card)" class="input !py-1.5 text-sm" placeholder="选择或自定义" />
+              <datalist :id="'providerList_' + idx">
+                <option v-for="p in availableProviderOptions(idx)" :key="p.value" :value="p.value">{{ p.label }}</option>
+              </datalist>
             </div>
             <div>
               <label class="text-[11px] text-slate-500 mb-1 block">Base URL</label>
@@ -204,6 +205,8 @@
     { value: 'openai', label: 'OpenAI' },
     { value: 'deepseek', label: 'DeepSeek' },
     { value: 'zhipu', label: '智谱 GLM' },
+    { value: 'tencent', label: '腾讯云混元' },
+    { value: 'volcengine', label: '火山方舟豆包' },
     { value: 'ollama', label: 'Ollama 本地' },
     { value: 'anthropic', label: 'Anthropic' },
     { value: 'custom', label: '自定义兼容端点' }
@@ -214,6 +217,8 @@
     openai: 'https://api.openai.com/v1',
     deepseek: 'https://api.deepseek.com/v1',
     zhipu: 'https://open.bigmodel.cn/api/paas/v4',
+    tencent: 'https://hunyuan.tencentcloudapi.com/v1',
+    volcengine: 'https://ark.cn-beijing.volces.com/api/v3',
     ollama: 'http://localhost:11434/v1',
     anthropic: 'https://api.anthropic.com/v1',
     custom: ''
@@ -240,13 +245,27 @@
       openai: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
       deepseek: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
       zhipu: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+      tencent: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+      volcengine: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
       ollama: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
       anthropic: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
       custom: 'bg-slate-700/40 text-slate-300 border-slate-600'
     }
     return map[p] || map.custom
   }
+  // availableProviderOptions(i) — 排除其他卡片已经用了的 provider（当前卡片自己的保留）
+  function availableProviderOptions(currentIdx: number) {
+    const used = new Set<string>()
+    cards.value.forEach((c, i) => {
+      if (i !== currentIdx && c.provider && c.provider !== 'custom') used.add(c.provider)
+    })
+    return providerOptions.filter(p => !used.has(p.value))
+  }
   function defaultBaseUrl(p: string) { return defaultBaseUrlMap[p] || 'https://.../v1' }
+  function onProviderChange(card: ProviderCard) {
+    const p = card.provider
+    if (defaultBaseUrlMap[p]) card.base_url = defaultBaseUrlMap[p]
+  }
   function keyPlaceholder(c: ProviderCard) {
     return `加密存 SQLite · 首次保存后重新录入`
   }
