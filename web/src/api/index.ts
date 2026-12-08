@@ -318,13 +318,12 @@ export interface ProviderCard {
   provider: string
   base_url: string
   model: string
-  api_key?: string // 前端传入，保存后不再回显
+  models?: string[]       // 手动维护的可用模型列表
+  api_key?: string
   priority: number
   main: boolean
   enabled: boolean
   // 前端临时字段（不写盘）
-  _models?: string[]
-  _refreshModels?: boolean
   _newModel?: string
   _testing?: boolean
   _testOk?: boolean
@@ -337,6 +336,7 @@ export interface PublicProvider {
   provider: string
   base_url: string
   model: string
+  models: string[]
   has_key: boolean
   key_hint: string
   priority: number

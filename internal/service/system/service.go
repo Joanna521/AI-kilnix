@@ -34,21 +34,22 @@ type Options struct {
 
 // ProviderConfig 系统配置里单个供应商项。
 type ProviderConfig struct {
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	BaseURL  string `json:"base_url"`
-	Model    string `json:"model"`
-	APIKey   string `json:"api_key,omitempty"` // 前端传入，保存后不再回显
-	Priority int    `json:"priority"`
-	Main     bool   `json:"main"`
-	Enabled  bool   `json:"enabled"`
+	Name     string   `json:"name"`
+	Provider string   `json:"provider"`
+	BaseURL  string   `json:"base_url"`
+	Model    string   `json:"model"`
+	Models   []string `json:"models"` // 手动维护的可用模型列表（管理员增删）
+	APIKey   string   `json:"api_key,omitempty"` // 前端传入，加密存 DB
+	Priority int      `json:"priority"`
+	Main     bool     `json:"main"`
+	Enabled  bool     `json:"enabled"`
 }
 
 // Config 系统配置（目前包含 LLM 设置）。
-// Providers 是多供应商列表；老单字段迁移后写入 providers。
+// Providers 是多供应商列表。老单字段保留用于输入兼容（后端自动迁移到 Providers）。
 type Config struct {
 	Providers []ProviderConfig `json:"providers"`
-	// === 向后兼容老单供应商字段 ===
+	// 老字段兼容（输入用，不持久化）
 	Provider string `json:"provider,omitempty"`
 	BaseURL  string `json:"base_url,omitempty"`
 	Model    string `json:"model,omitempty"`
@@ -57,15 +58,16 @@ type Config struct {
 
 // PublicProvider 返回脱敏的单个供应商。
 type PublicProvider struct {
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	BaseURL  string `json:"base_url"`
-	Model    string `json:"model"`
-	HasKey   bool   `json:"has_key"`
-	KeyHint  string `json:"key_hint"`
-	Priority int    `json:"priority"`
-	Main     bool   `json:"main"`
-	Enabled  bool   `json:"enabled"`
+	Name     string   `json:"name"`
+	Provider string   `json:"provider"`
+	BaseURL  string   `json:"base_url"`
+	Model    string   `json:"model"`
+	Models   []string `json:"models"`
+	HasKey   bool     `json:"has_key"`
+	KeyHint  string   `json:"key_hint"`
+	Priority int      `json:"priority"`
+	Main     bool     `json:"main"`
+	Enabled  bool     `json:"enabled"`
 }
 
 // PublicConfig 返回给前端的配置（密钥脱敏）。
@@ -188,23 +190,19 @@ func (s *Service) LoadConfig() Config {
 	sortProviders(cfg.Providers)
 	ensureMain(cfg.Providers)
 
-	// 4.5) 从 SQLite DB 解密 APIKey 回填（唯一可信源，优先于 config.yaml/env/keyring）
-	// DB 查不到时，回退到 keyring（Windows 凭据管理器）→ 环境变量
+	// 4.5) 从 SQLite DB 解密 APIKey 回填（唯一可信源）
+	// DB 里没存 → 留空（has_key=false），前端管理员需重新录入
 	for i := range cfg.Providers {
 		if ptxt, err := LoadProviderKey(cfg.Providers[i].Provider, s.opts.DataDir); err == nil && ptxt != "" {
 			cfg.Providers[i].APIKey = ptxt
-			continue
 		}
-		// DB 无 → keyring → env（由 llm.LookupAPIKey 封装）
-		cfg.Providers[i].APIKey = llm.LookupAPIKey(cfg.Providers[i].Provider, cfg.Providers[i].APIKey)
 	}
 
-	// 5) 填兼容字段（取第一个 enabled 的 main）
-	if main := mainProvider(cfg.Providers); main != nil {
-		cfg.Provider = main.Provider
-		cfg.BaseURL = main.BaseURL
-		cfg.Model = main.Model
-		cfg.APIKey = main.APIKey
+	// 5) 确保 Models 至少有默认值（兼容老数据无 models 字段）
+	for i := range cfg.Providers {
+		if len(cfg.Providers[i].Models) == 0 && cfg.Providers[i].Model != "" {
+			cfg.Providers[i].Models = []string{cfg.Providers[i].Model}
+		}
 	}
 	return cfg
 }
@@ -315,15 +313,18 @@ func (s *Service) SaveConfig(cfg Config) error {
 // PublicConfig 返回脱敏配置。
 func (s *Service) PublicConfig() PublicConfig {
 	cfg := s.LoadConfig()
-	out := PublicConfig{
-		KeySource: s.keySource(),
-	}
+	out := PublicConfig{}
 	for _, p := range cfg.Providers {
+		models := append([]string(nil), p.Models...) // 拷贝
+		if p.Model != "" && len(models) == 0 {
+			models = []string{p.Model}
+		}
 		out.Providers = append(out.Providers, PublicProvider{
 			Name:     p.Name,
 			Provider: p.Provider,
 			BaseURL:  p.BaseURL,
 			Model:    p.Model,
+			Models:   models,
 			HasKey:   p.APIKey != "",
 			KeyHint:  maskKey(p.APIKey),
 			Priority: p.Priority,
@@ -338,26 +339,31 @@ func (s *Service) PublicConfig() PublicConfig {
 		out.Model = main.Model
 		out.HasKey = main.APIKey != ""
 		out.KeyHint = maskKey(main.APIKey)
+		if main.APIKey != "" {
+			out.KeySource = "sqlite"
+		} else {
+			out.KeySource = "none"
+		}
+	} else {
+		out.KeySource = "none"
 	}
 	return out
 }
 
-// keySource 返回当前 API Key 的来源，便于前端展示。
+// keySource 返回 "sqlite" 或 "none"（唯一可信源：SQLite 密文）。
+// 保留函数签名避免 call 点编译失败。
 func (s *Service) keySource() string {
 	cfg := s.LoadConfig()
 	for _, p := range cfg.Providers {
 		if p.APIKey != "" {
-			return "config"
+			return "sqlite"
 		}
-	}
-	if os.Getenv("DASHSCOPE_API_KEY") != "" {
-		return "env:DASHSCOPE_API_KEY"
 	}
 	return "none"
 }
 
-// LLMConfigs 返回按优先级排好序、且有 API Key 的候选配置列表。
-// 主用那项排最前；调用时逐个尝试，失败回退下一个。
+// LLMConfigs 返回按优先级排好序的候选配置列表。
+// API Key 唯一从 SQLite DB 解密获取；不再回退 keyring/env。
 func (s *Service) LLMConfigs() []llm.Config {
 	cfg := s.LoadConfig()
 	def := llm.DefaultConfig()
@@ -366,17 +372,17 @@ func (s *Service) LLMConfigs() []llm.Config {
 		if !p.Enabled {
 			continue
 		}
-		c := def // DefaultConfig 带默认上下文窗口、MaxTokens、TimeoutSec
+		c := def
 		c.Provider = p.Provider
 		c.BaseURL = p.BaseURL
 		c.Model = p.Model
-		c.APIKey = llm.LookupAPIKey(p.Provider, p.APIKey)
+		// 唯一可信源：LoadConfig 已经从 DB 解密回填
+		c.APIKey = p.APIKey
 		if c.APIKey != "" {
 			c.Enabled = true
 		}
 		out = append(out, c)
 	}
-	// 全空兜底
 	if len(out) == 0 {
 		out = append(out, def)
 	}

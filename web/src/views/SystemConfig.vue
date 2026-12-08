@@ -84,13 +84,11 @@
             <div>
               <label class="text-[11px] text-slate-500 mb-1 block">API Key</label>
               <input v-model="card.api_key" type="password" class="input !py-1.5 text-sm font-mono" :placeholder="keyPlaceholder(card)" />
+              <span class="text-[10px] text-slate-600 mt-0.5 block">加密存 SQLite，永不明文落盘</span>
             </div>
             <div class="flex items-end gap-2">
-              <button class="btn-secondary !py-1.5 text-xs" :disabled="!card.base_url || card._refreshModels" @click="refreshModels(card)">
-                <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': card._refreshModels }" /> 刷新模型
-              </button>
               <button class="btn-secondary !py-1.5 text-xs" :disabled="!card.base_url || !card.model || card._testing" @click="testCard(card)">
-                <Zap class="w-3.5 h-3.5" :class="{ 'animate-pulse': card._testing }" /> 测试
+                <Zap class="w-3.5 h-3.5" :class="{ 'animate-pulse': card._testing }" /> 测试连通
               </button>
               <span v-if="card._testOk" class="text-xs text-emerald-400 flex items-center gap-1">
                 <Check class="w-3.5 h-3.5" /> {{ card._testLatency }}ms
@@ -98,29 +96,41 @@
               <span v-if="card._testErr" class="text-xs text-red-400">✗ {{ card._testErr }}</span>
             </div>
             <div class="md:col-span-2">
-              <label class="text-[11px] text-slate-500 mb-1 block">当前模型</label>
+              <label class="text-[11px] text-slate-500 mb-1 block">当前主用模型</label>
               <div class="flex items-center gap-2 flex-wrap">
-                <select v-if="card._models?.length" v-model="card.model" class="input !py-1.5 text-sm font-mono !w-auto">
-                  <option v-for="m in card._models" :key="m" :value="m">{{ m }}</option>
+                <select v-if="card.models?.length" v-model="card.model" class="input !py-1.5 text-sm font-mono !w-auto">
+                  <option v-for="m in card.models" :key="m" :value="m">{{ m }}</option>
                 </select>
-                <input v-model="card.model" class="input !py-1.5 text-sm font-mono !max-w-[260px]" placeholder="或手动输入模型 ID" />
-                <span v-if="card._models?.length" class="text-[11px] text-slate-500">
-                  已获取 {{ card._models.length }} 个可用模型
-                </span>
+                <input v-else v-model="card.model" class="input !py-1.5 text-sm font-mono !max-w-[260px]" placeholder="输入当前主用模型 ID" />
               </div>
-              <!-- 模型列表 chips -->
-              <div v-if="card._models?.length" class="mt-2 flex flex-wrap gap-1">
+            </div>
+            <div class="md:col-span-2">
+              <label class="text-[11px] text-slate-500 mb-1 block flex items-center justify-between">
+                <span>可用模型列表（管理员手动维护）</span>
+                <span class="text-[10px] text-slate-600">共 {{ card.models?.length || 0 }} 个</span>
+              </label>
+              <div class="flex items-center gap-2 mb-2">
+                <input v-model="card._newModel" class="input !py-1 text-xs font-mono !max-w-[260px]" placeholder="输入模型 ID 后回车或点 +" @keydown.enter.prevent="addModel(card)" />
+                <button class="btn-secondary !py-1 !px-2 text-xs" :disabled="!card._newModel" @click="addModel(card)">
+                  <Plus class="w-3.5 h-3.5" /> 添加
+                </button>
+              </div>
+              <div v-if="card.models?.length" class="flex flex-wrap gap-1">
                 <button
-                  v-for="m in card._models.slice(0, 24)"
+                  v-for="(m, mi) in card.models"
                   :key="m"
-                  class="px-2 py-0.5 rounded text-[11px] font-mono border transition"
+                  class="group px-2 py-0.5 rounded text-[11px] font-mono border transition inline-flex items-center gap-1"
                   :class="card.model === m
                     ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200'
                     : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500'"
                   @click="card.model = m"
-                >{{ m }}</button>
-                <span v-if="card._models.length > 24" class="text-[11px] text-slate-600 self-center">+{{ card._models.length - 24 }} 更多</span>
+                  :title="'设为主用模型 · 点击 × 删除'"
+                >
+                  {{ m }}
+                  <X class="w-3 h-3 opacity-0 group-hover:opacity-70 hover:!opacity-100 hover:text-red-400" @click.stop="removeModel(card, mi)" />
+                </button>
               </div>
+              <div v-else class="text-[11px] text-slate-600">暂无模型，请手动添加（管理员负责维护可用的模型 ID）</div>
             </div>
           </div>
 
@@ -195,7 +205,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { ArrowLeft, Settings, Bot, Power, RefreshCw, Loader2, Plus, ChevronUp, ChevronDown, Trash2, Zap, Check } from 'lucide-vue-next'
+import { ArrowLeft, Settings, Bot, Power, RefreshCw, Loader2, Plus, ChevronUp, ChevronDown, Trash2, Zap, Check, X } from 'lucide-vue-next'
 import { api, type SystemConfig, type ProviderCard } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 
@@ -253,9 +263,10 @@ function providerTagClass(p: string) {
 }
 function defaultBaseUrl(p: string) { return defaultBaseUrlMap[p] || 'https://.../v1' }
 function keyPlaceholder(c: ProviderCard) {
-  const name = (c.provider || '').toUpperCase()
-  return `可选 · 不填则从 Windows 凭据（${name}_API_KEY）或环境变量读取`
+  return `加密存 SQLite · 首次保存后重新录入`
 }
+
+// refreshModels 已移除：模型列表由管理员手动维护
 
 async function load() {
   try {
@@ -266,15 +277,18 @@ async function load() {
       provider: p.provider,
       base_url: p.base_url,
       model: p.model,
+      models: p.models?.length ? p.models : p.model ? [p.model] : [],
       priority: p.priority,
       main: p.main,
       enabled: p.enabled,
-      api_key: '' // 永远不回显
+      api_key: '', // 永远不回显
+      _newModel: ''
     }))
     cards.value = list.length > 0 ? list : [{
       name: '阿里 DashScope', provider: 'dashscope',
       base_url: defaultBaseUrlMap.dashscope, model: 'qwen4-35b-a3b',
-      priority: 1, main: true, enabled: true
+      models: ['qwen4-35b-a3b'],
+      priority: 1, main: true, enabled: true, api_key: '', _newModel: ''
     }]
   } catch (e: any) {
     err.value = e.message || '加载失败'
@@ -288,15 +302,36 @@ function addProvider() {
     provider: 'custom',
     base_url: '',
     model: '',
+    models: [],
     priority: nextPri,
     main: false,
     enabled: true,
-    api_key: ''
+    api_key: '',
+    _newModel: ''
   })
 }
 
 function removeProvider(idx: number) {
   cards.value.splice(idx, 1)
+}
+
+function addModel(card: ProviderCard) {
+  const v = (card._newModel || '').trim()
+  if (!v) return
+  if (!card.models) card.models = []
+  if (!card.models.includes(v)) {
+    card.models.push(v)
+    if (!card.model) card.model = v
+  }
+  card._newModel = ''
+}
+
+function removeModel(card: ProviderCard, mi: number) {
+  if (!card.models) return
+  const removed = card.models.splice(mi, 1)[0]
+  if (removed === card.model) {
+    card.model = card.models[0] || ''
+  }
 }
 
 function moveUp(idx: number) {
@@ -319,23 +354,6 @@ function renumberPriority() {
 function setMain(idx: number) {
   // 互斥：只有一个 main
   cards.value.forEach((c, i) => { c.main = i === idx })
-}
-
-async function refreshModels(card: ProviderCard) {
-  card._refreshModels = true
-  card._testOk = undefined
-  card._testErr = undefined
-  try {
-    const r = await api.listModels(card.provider, card.base_url, card.api_key || undefined)
-    card._models = r.models
-    if (!card.model && r.models.length > 0) {
-      card.model = r.models[0]
-    }
-  } catch (e: any) {
-    err.value = e.message || '刷新模型失败'
-  } finally {
-    card._refreshModels = false
-  }
 }
 
 async function testCard(card: ProviderCard) {
