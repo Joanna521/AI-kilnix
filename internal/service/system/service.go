@@ -188,6 +188,17 @@ func (s *Service) LoadConfig() Config {
 	sortProviders(cfg.Providers)
 	ensureMain(cfg.Providers)
 
+	// 4.5) 从 SQLite DB 解密 APIKey 回填（唯一可信源，优先于 config.yaml/env/keyring）
+	// DB 查不到时，回退到 keyring（Windows 凭据管理器）→ 环境变量
+	for i := range cfg.Providers {
+		if ptxt, err := LoadProviderKey(cfg.Providers[i].Provider, s.opts.DataDir); err == nil && ptxt != "" {
+			cfg.Providers[i].APIKey = ptxt
+			continue
+		}
+		// DB 无 → keyring → env（由 llm.LookupAPIKey 封装）
+		cfg.Providers[i].APIKey = llm.LookupAPIKey(cfg.Providers[i].Provider, cfg.Providers[i].APIKey)
+	}
+
 	// 5) 填兼容字段（取第一个 enabled 的 main）
 	if main := mainProvider(cfg.Providers); main != nil {
 		cfg.Provider = main.Provider
@@ -269,6 +280,23 @@ func (s *Service) SaveConfig(cfg Config) error {
 	}
 	sortProviders(cfg.Providers)
 	ensureMain(cfg.Providers)
+
+	// 把 api_key 加密写进 SQLite DB；清空后再存 config.json（永不存明文）
+	for i := range cfg.Providers {
+		pk := strings.TrimSpace(cfg.Providers[i].APIKey)
+		if pk != "" {
+			if err := SaveProviderKey(cfg.Providers[i].Provider, pk, s.opts.DataDir); err != nil {
+				return fmt.Errorf("保存 %s 的密钥失败: %w", cfg.Providers[i].Provider, err)
+			}
+		} else {
+			// 用户留空 → 删 DB 里的旧 key（避免残留）
+			if err := SaveProviderKey(cfg.Providers[i].Provider, "", s.opts.DataDir); err != nil {
+				// 删失败不阻塞保存（比如 DB 没初始化时）
+			}
+		}
+		cfg.Providers[i].APIKey = "" // 清空，永不进 config.json
+	}
+
 	cfg.Provider = ""
 	cfg.BaseURL = ""
 	cfg.Model = ""

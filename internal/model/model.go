@@ -100,6 +100,17 @@ type Build struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// ProviderKey 大模型供应商 API Key 的加密存储表。
+// 每个 provider 最多一条（uniqueIndex）。
+// KeyCipher = base64(nonce_12_bytes || aes-gcm-ciphertext)
+// 主密钥存 data/.secret（0o600），首次启动自动生成。
+type ProviderKey struct {
+	ID        uint      `gorm:"primarykey" json:"-"`
+	Provider  string    `gorm:"uniqueIndex;size:64;not null" json:"provider"`
+	KeyCipher string    `gorm:"type:text;not null" json:"-"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // AllModels 返回所有模型，用于 AutoMigrate。
 func AllModels() []interface{} {
 	return []interface{}{
@@ -108,5 +119,6 @@ func AllModels() []interface{} {
 		&Evolution{},
 		&PRDVersion{},
 		&Build{},
+		&ProviderKey{},
 	}
 }
