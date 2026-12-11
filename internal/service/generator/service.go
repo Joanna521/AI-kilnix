@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kilnix/kilnix/internal/gitops"
+	"github.com/kilnix/kilnix/internal/harness"
 	"github.com/kilnix/kilnix/internal/llm"
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/repo"
@@ -159,6 +160,37 @@ func (s *Service) Evolve(req EvolveRequest) (*model.Evolution, error) {
 
 // ---------- LLM 演进：Plan → 逐文件 ----------
 
+// checkpoint 持久化结构（sub-agent 模式 + 断点续跑基础设施）。
+type planCheckpoint struct {
+	ProjectID  uint              `json:"project_id"`
+	Instruction string            `json:"instruction"`
+	Plan       []planItem        `json:"plan"`
+	Done       int               `json:"done"`        // 已完成的 Plan 条目数
+	DonePaths  []string          `json:"done_paths"`  // 已完成的文件路径
+	CreatedAt  time.Time         `json:"created_at"`
+	UpdatedAt  time.Time         `json:"updated_at"`
+}
+
+type planItem struct {
+	Path   string `json:"path"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+
+func evolveCheckpointPath(p *model.Project) string {
+	return filepath.Join(p.GitPath, ".kilnix", "checkpoint.json")
+}
+
+func writeCheckpoint(p *model.Project, cp *planCheckpoint) {
+	cp.UpdatedAt = time.Now()
+	dir := filepath.Dir(evolveCheckpointPath(p))
+	_ = os.MkdirAll(dir, 0o755)
+	b, _ := json.MarshalIndent(cp, "", "  ")
+	_ = os.WriteFile(evolveCheckpointPath(p), b, 0o644)
+}
+
+func clearCheckpoint(p *model.Project) { _ = os.Remove(evolveCheckpointPath(p)) }
+
 func (s *Service) evolveWithLLM(p *model.Project, req EvolveRequest) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Second) // 10 分钟，大模型可能很慢
 	defer cancel()
@@ -175,6 +207,11 @@ func (s *Service) evolveWithLLM(p *model.Project, req EvolveRequest) (string, bo
 		{Role: "user", Content: renderPlanPrompt(p, req, hasCode, fileList, recentCommits, prdContent)},
 	}
 
+	harness.Write(harness.TraceEntry{
+		Agent: "generator", Action: "plan_call", Target: fmt.Sprintf("project_%d", p.ID),
+		Status: "ok", Detail: map[string]any{"instruction_len": len(req.Instruction)},
+	})
+
 	var planResp struct {
 		Plan []struct {
 			Path   string `json:"path"`
@@ -186,12 +223,33 @@ func (s *Service) evolveWithLLM(p *model.Project, req EvolveRequest) (string, bo
 	if err := s.LLM.ChatJSON(ctx, planMsgs, &planResp); err != nil || len(planResp.Plan) == 0 {
 		// Plan 失败 → 降级：让 LLM 一次输出所有文件
 		fmt.Printf("   📋 Plan 轮失败，降级单轮生成\n")
+		harness.Write(harness.TraceEntry{
+			Agent: "generator", Action: "plan_fail", Target: fmt.Sprintf("project_%d", p.ID),
+			Status: "warn", Detail: map[string]any{"error": fmt.Sprintf("%v", err)},
+		})
 		return s.llmSingleShot(ctx, p, req, hasCode, fileList, prdContent)
 	}
 
 	fmt.Printf("   📋 Plan 完成: %d 个文件改动\n", len(planResp.Plan))
 
-	// Round 2: 逐文件生成
+	// --- sub-agent: Plan checkpoint 持久化 ---
+	cp := &planCheckpoint{
+		ProjectID:   p.ID,
+		Instruction: req.Instruction,
+		Plan:        make([]planItem, len(planResp.Plan)),
+		DonePaths:   []string{},
+		CreatedAt:   time.Now(),
+	}
+	for i, pi := range planResp.Plan {
+		cp.Plan[i] = planItem{Path: pi.Path, Action: pi.Action, Reason: pi.Reason}
+	}
+	writeCheckpoint(p, cp)
+	harness.Write(harness.TraceEntry{
+		Agent: "generator", Action: "plan_checkpoint", Target: fmt.Sprintf("project_%d", p.ID),
+		Status: "ok", Detail: map[string]any{"plan_count": len(cp.Plan)},
+	})
+
+	// Round 2: 逐文件生成（sub-agent 粒度 — 每个文件一次独立 LLM 调用）
 	var allFiles []string
 	var failCount int
 	for idx, item := range planResp.Plan {
@@ -199,9 +257,27 @@ func (s *Service) evolveWithLLM(p *model.Project, req EvolveRequest) (string, bo
 		if err := s.generateOneFile(ctx, p, req, item.Path, item.Action); err != nil {
 			fmt.Printf("     ❌ 失败: %v\n", err)
 			failCount++
+			harness.Write(harness.TraceEntry{
+				Agent: "generator", Action: "file_fail", Target: fmt.Sprintf("project_%d", p.ID),
+				Status: "fail", Detail: map[string]any{"path": item.Path, "error": err.Error()},
+			})
 			continue
 		}
 		allFiles = append(allFiles, item.Path)
+
+		// 更新 checkpoint
+		cp.Done = idx + 1
+		cp.DonePaths = append(cp.DonePaths, item.Path)
+		writeCheckpoint(p, cp)
+		harness.Write(harness.TraceEntry{
+			Agent: "generator", Action: "file_ok", Target: fmt.Sprintf("project_%d", p.ID),
+			Status: "ok", Detail: map[string]any{"path": item.Path, "idx": idx + 1, "total": len(planResp.Plan)},
+		})
+	}
+
+	// --- checkpoint 清理 ---
+	if failCount == 0 {
+		clearCheckpoint(p)
 	}
 
 	// 如果大部分文件都失败了（>50%），降级回单轮生成

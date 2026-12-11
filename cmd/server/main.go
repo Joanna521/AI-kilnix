@@ -20,6 +20,7 @@ import (
 	"github.com/kilnix/kilnix/internal/api"
 	"github.com/kilnix/kilnix/internal/auth"
 	appconfig "github.com/kilnix/kilnix/internal/config"
+	"github.com/kilnix/kilnix/internal/harness"
 	"github.com/kilnix/kilnix/internal/llm"
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/repo"
@@ -101,6 +102,11 @@ func main() {
 		ConfigPath: configPath,
 		LLM:        appCfg.LLM,
 	})
+
+	// Harness trace 初始化（PostToolUse hook 基础设施）
+	if terr := harness.InitTrace(filepath.Dir(dbPath)); terr != nil {
+		log.Printf("[harness] trace init warn: %v (降级到 stderr)", terr)
+	}
 
 	// 4. LLM（可选，未配置自动 fallback 模板）
 	cfg := sys.LLMConfig()

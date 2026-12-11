@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kilnix/kilnix/internal/harness"
 	"github.com/kilnix/kilnix/internal/model"
 )
 
@@ -430,6 +431,19 @@ func (s *Service) startCmd(id uint, r *run, dir, prefix, name string, args ...st
 // startCmdWithPort 启动命令，并向子进程注入 PORT 环境变量（Go/Node/Python/Java 等都支持）。
 // port <= 0 时不注入 PORT。
 func (s *Service) startCmdWithPort(id uint, r *run, dir, prefix string, port int, name string, args ...string) error {
+	// Harness PreToolUse guard: 拦截危险命令
+	cmdText := name + " " + strings.Join(args, " ")
+	if gerr := harness.CheckCommand(cmdText); gerr != nil {
+		s.mu.Lock()
+		s.appendLogLocked(id, r, "🚫 harness guard 拦截: "+gerr.Error())
+		s.mu.Unlock()
+		harness.Write(harness.TraceEntry{
+			Agent: "runner", Action: "block", Target: fmt.Sprintf("project_%d", id),
+			Status: "block", Detail: map[string]any{"command": cmdText, "reason": gerr.Error()},
+		})
+		return fmt.Errorf("harness guard: %w", gerr)
+	}
+
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	// 继承当前环境 + 注入 PORT
@@ -451,6 +465,10 @@ func (s *Service) startCmdWithPort(id uint, r *run, dir, prefix string, port int
 		r.cmds = append(r.cmds, cmd)
 	}
 	s.mu.Unlock()
+	harness.Write(harness.TraceEntry{
+		Agent: "runner", Action: "start", Target: fmt.Sprintf("project_%d", id),
+		Status: "ok", Detail: map[string]any{"command": cmdText, "port": port},
+	})
 	go s.watch(id, r, cmd, prefix)
 	return nil
 }
