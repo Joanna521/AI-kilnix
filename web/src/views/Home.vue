@@ -15,18 +15,56 @@
 
         <!-- 操作区 -->
         <div class="flex items-center gap-1.5">
-          <span
-            class="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 mr-1 rounded-full border text-[11px] font-medium cursor-pointer select-none transition hover:brightness-125"
-            :class="[sysMeta.ring, sysMeta.text]"
-            :title="sysTitle"
-            @click="onSysBadgeClick"
-          >
-            <span class="relative flex w-1.5 h-1.5">
-              <span v-if="sysState === 'running'" class="absolute inline-flex w-full h-full rounded-full opacity-70 animate-ping" :class="sysMeta.dot"></span>
-              <span class="relative inline-flex w-1.5 h-1.5 rounded-full" :class="sysMeta.dot"></span>
+          <div class="relative" @mouseenter="sysTipOpen = true" @mouseleave="sysTipOpen = false">
+            <span
+              class="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 mr-1 rounded-full border text-[11px] font-medium cursor-pointer select-none transition hover:brightness-125"
+              :class="[sysMeta.ring, sysMeta.text]"
+              :title="sysTitle"
+              @click.stop="onSysBadgeClick"
+            >
+              <span class="relative flex w-1.5 h-1.5">
+                <span v-if="sysState === 'running'" class="absolute inline-flex w-full h-1.5 rounded-full opacity-70 animate-ping" :class="sysMeta.dot"></span>
+                <span class="relative inline-flex w-1.5 h-1.5 rounded-full" :class="sysMeta.dot"></span>
+              </span>
+              系统 {{ sysMeta.label }}
             </span>
-            系统 {{ sysMeta.label }}
-          </span>
+
+            <!-- 悬浮详情（全局唯一） -->
+            <div
+              v-if="sysTipOpen"
+              class="absolute right-0 top-full mt-2 z-30 w-60 rounded-lg border border-slate-700 bg-slate-900/95 backdrop-blur-md p-3 shadow-2xl text-[11px] space-y-1.5"
+            >
+              <div class="flex items-center justify-between pb-1.5 mb-1 border-b border-slate-800">
+                <span class="text-slate-500">系统运行状态</span>
+                <span class="font-medium" :class="sysMeta.text">{{ sysMeta.label }}</span>
+              </div>
+              <div v-for="row in sysDetails" :key="row.k" class="flex items-center justify-between gap-2">
+                <span class="text-slate-500 shrink-0">{{ row.k }}</span>
+                <span class="font-mono text-slate-200 truncate" :title="row.v">{{ row.v }}</span>
+              </div>
+              <div v-if="sysServices.length" class="pt-1.5 mt-1 border-t border-slate-800 space-y-1">
+                <div v-for="svc in sysServices" :key="svc.name" class="flex items-center justify-between gap-2">
+                  <span class="text-slate-500">{{ serviceName(svc.name) }}</span>
+                  <span class="inline-flex items-center gap-1" :class="svc.ok ? 'text-emerald-300' : 'text-red-300'">
+                    <span class="w-1.5 h-1.5 rounded-full" :class="svc.ok ? 'bg-emerald-400' : 'bg-red-400'"></span>
+                    {{ svc.ok ? '可用' : '不可用' }}
+                  </span>
+                </div>
+              </div>
+              <p v-if="sysError" class="text-red-300/90 leading-relaxed pt-1 border-t border-slate-800">状态获取失败，将自动重试</p>
+              <p v-else-if="!sysStatus" class="text-slate-500 leading-relaxed pt-1 border-t border-slate-800">暂无状态数据</p>
+              <div class="pt-1.5 mt-1 border-t border-slate-800 flex items-center justify-between">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 transition"
+                  @click.stop="refreshSystemStatus"
+                >
+                  <RefreshCw class="w-3 h-3" :class="sysLoading ? 'animate-spin' : ''" /> 刷新
+                </button>
+                <span v-if="auth.isSuperAdmin" class="text-slate-500">点击查看详情 →</span>
+              </div>
+            </div>
+          </div>
           <span v-if="modelName" class="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 mr-1 rounded-full bg-white/5 border border-white/10 text-[11px] font-mono text-slate-300" title="当前使用的 AI 模型">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
             {{ modelName }}
@@ -94,61 +132,7 @@
               <div class="w-10 h-10 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
                 <Globe class="w-5 h-5 text-indigo-400" />
               </div>
-              <div class="flex flex-col items-end gap-1.5">
-                <!-- 系统运行状态标识（悬浮查看详情，点击跳转系统配置） -->
-                <div class="relative" @mouseenter="sysTipId = p.id" @mouseleave="sysTipId = null">
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium cursor-pointer select-none transition hover:brightness-125"
-                    :class="[sysMeta.ring, sysMeta.text]"
-                    :title="sysTitle"
-                    @click.stop="onSysBadgeClick"
-                  >
-                    <span class="relative flex w-1.5 h-1.5">
-                      <span v-if="sysState === 'running'" class="absolute inline-flex w-full h-full rounded-full opacity-70 animate-ping" :class="sysMeta.dot"></span>
-                      <span class="relative inline-flex w-1.5 h-1.5 rounded-full" :class="sysMeta.dot"></span>
-                    </span>
-                    {{ sysMeta.label }}
-                  </button>
-
-                  <div
-                    v-if="sysTipId === p.id"
-                    class="absolute right-0 top-full mt-2 z-30 w-60 rounded-lg border border-slate-700 bg-slate-900/95 backdrop-blur-md p-3 shadow-2xl text-[11px] space-y-1.5"
-                    @click.stop
-                  >
-                    <div class="flex items-center justify-between pb-1.5 mb-1 border-b border-slate-800">
-                      <span class="text-slate-500">系统运行状态</span>
-                      <span class="font-medium" :class="sysMeta.text">{{ sysMeta.label }}</span>
-                    </div>
-                    <div v-for="row in sysDetails" :key="row.k" class="flex items-center justify-between gap-2">
-                      <span class="text-slate-500 shrink-0">{{ row.k }}</span>
-                      <span class="font-mono text-slate-200 truncate" :title="row.v">{{ row.v }}</span>
-                    </div>
-                    <div v-if="sysServices.length" class="pt-1.5 mt-1 border-t border-slate-800 space-y-1">
-                      <div v-for="svc in sysServices" :key="svc.name" class="flex items-center justify-between gap-2">
-                        <span class="text-slate-500">{{ serviceName(svc.name) }}</span>
-                        <span class="inline-flex items-center gap-1" :class="svc.ok ? 'text-emerald-300' : 'text-red-300'">
-                          <span class="w-1.5 h-1.5 rounded-full" :class="svc.ok ? 'bg-emerald-400' : 'bg-red-400'"></span>
-                          {{ svc.ok ? '可用' : '不可用' }}
-                        </span>
-                      </div>
-                    </div>
-                    <p v-if="sysError" class="text-red-300/90 leading-relaxed pt-1 border-t border-slate-800">状态获取失败，将自动重试</p>
-                    <p v-else-if="!sysStatus" class="text-slate-500 leading-relaxed pt-1 border-t border-slate-800">暂无状态数据</p>
-                    <div class="pt-1.5 mt-1 border-t border-slate-800 flex items-center justify-between">
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-1 text-slate-400 hover:text-slate-200 transition"
-                        @click.stop="refreshSystemStatus"
-                      >
-                        <RefreshCw class="w-3 h-3" :class="sysLoading ? 'animate-spin' : ''" /> 刷新
-                      </button>
-                      <span v-if="auth.isSuperAdmin" class="text-slate-500">点击查看详情 →</span>
-                    </div>
-                  </div>
-                </div>
-                <span class="px-2 py-0.5 rounded text-xs font-medium" :class="statusCls(p.status)">{{ statusLabel(p.status) }}</span>
-              </div>
+              <span class="px-2 py-0.5 rounded text-xs font-medium" :class="statusCls(p.status)">{{ statusLabel(p.status) }}</span>
             </div>
             <h3 class="font-semibold text-slate-100 mb-1 group-hover:text-indigo-300 transition">{{ p.name }}</h3>
             <p class="text-sm text-slate-500 mb-4 line-clamp-2">{{ p.description || '暂无描述' }}</p>
@@ -348,7 +332,7 @@ const SYS_POLL_MS = 30_000
 const sysStatus = ref<AppStatus | null>(null)
 const sysLoading = ref(false)
 const sysError = ref(false)
-const sysTipId = ref<string | number | null>(null)
+const sysTipOpen = ref(false)
 let sysTimer: ReturnType<typeof setInterval> | null = null
 
 // 后端字段可能存在多种命名，统一以宽松结构读取，避免类型不匹配
