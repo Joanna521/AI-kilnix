@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/kilnix/kilnix/internal/auth"
 	"github.com/kilnix/kilnix/internal/model"
 	"github.com/kilnix/kilnix/internal/safepath"
 	projectsvc "github.com/kilnix/kilnix/internal/service/project"
@@ -78,12 +79,22 @@ func (h *ProjectHandler) Create(c *gin.Context) {
 
 // List 项目列表
 // GET /api/v1/projects
+// 超管返回全部；普通用户只返回自己的（不再依赖 query user_id，统一从 JWT 取）
 func (h *ProjectHandler) List(c *gin.Context) {
-	userID, _ := strconv.ParseUint(c.Query("user_id"), 10, 64)
-	if userID == 0 {
-		userID = 1
+	// 从 JWT 取当前用户（AuthRequired 中间件已注入）
+	var userID uint
+	var isAdmin bool
+	if v, ok := c.Get("claims"); ok {
+		if claims, ok := v.(*auth.Claims); ok {
+			userID = claims.UserID
+		isAdmin = claims.Role == model.RoleSuperAdmin
+		}
 	}
-	list, err := h.Svc.List(uint(userID))
+	// 超管绕过 user_id 过滤（返回全部）
+	if isAdmin {
+		userID = 0
+	}
+	list, err := h.Svc.List(userID)
 	if err != nil {
 		respondError(c, err)
 		return

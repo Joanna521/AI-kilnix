@@ -18,10 +18,14 @@ func GetProject(id uint) (*model.Project, error) {
 	return &p, nil
 }
 
-// ListProjects 列出用户的所有项目。
+// ListProjects 返回项目列表。userID=0 表示超管，返回全部。
 func ListProjects(userID uint) ([]model.Project, error) {
 	var projects []model.Project
-	if err := DB.Where("user_id = ?", userID).Order("updated_at desc").Find(&projects).Error; err != nil {
+	q := DB.Order("updated_at desc")
+	if userID > 0 {
+		q = q.Where("user_id = ?", userID)
+	}
+	if err := q.Find(&projects).Error; err != nil {
 		return nil, err
 	}
 	return projects, nil
