@@ -201,13 +201,13 @@
   const auth = useAuthStore()
 
   const providerOptions = [
-    { value: 'dashscope', label: 'DashScope 通义千问' },
+    { value: 'dashscope', label: 'DashScope 阿里-通义千问' },
     { value: 'openai', label: 'OpenAI' },
     { value: 'deepseek', label: 'DeepSeek' },
     { value: 'zhipu', label: '智谱 GLM' },
     { value: 'tencent', label: '腾讯云混元' },
     { value: 'tokenhub', label: '腾讯云 TokenHub' },
-    { value: 'volcengine', label: '火山方舟豆包' },
+    { value: 'volcengine', label: '字节跳动-火山方舟豆包' },
     { value: 'ollama', label: 'Ollama 本地' },
     { value: 'anthropic', label: 'Anthropic' },
     { value: 'custom', label: '自定义兼容端点' }
