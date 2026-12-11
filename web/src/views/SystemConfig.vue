@@ -55,6 +55,12 @@
                 placeholder="显示名" />
               <span class="tag text-[10px]" :class="providerTagClass(card.provider)">{{ providerLabel(card.provider)
                 }}</span>
+              <a v-if="consoleUrl(card.provider)"
+                :href="consoleUrl(card.provider)" target="_blank" rel="noopener"
+                class="inline-flex items-center gap-1 text-[10px] text-slate-500 hover:text-indigo-300 transition"
+                title="打开官网控制台查看 API Key / 账单 / 余量">
+                <ExternalLink class="w-3 h-3" /> 控制台
+              </a>
               <span v-if="card.main"
                 class="tag bg-amber-500/15 text-amber-300 border-amber-500/30 text-[10px]">主用</span>
               <span class="text-[11px] text-slate-500 font-mono">优先级 P{{ card.priority }}</span>
@@ -194,7 +200,7 @@
 
 <script setup lang="ts">
   import { ref, computed, onMounted } from 'vue'
-  import { ArrowLeft, Settings, Bot, RefreshCw, Plus, ChevronUp, ChevronDown, Trash2, Zap, Check, X } from 'lucide-vue-next'
+  import { ArrowLeft, Settings, Bot, RefreshCw, Plus, ChevronUp, ChevronDown, Trash2, Zap, Check, X, ExternalLink } from 'lucide-vue-next'
   import { api, type SystemConfig, type ProviderCard } from '@/api'
   import { useAuthStore } from '@/stores/auth'
 
@@ -224,6 +230,24 @@
     ollama: 'http://localhost:11434/v1',
     anthropic: 'https://api.anthropic.com/v1',
     custom: ''
+  }
+
+  // 供应商官网控制台 / 账单页面（查看 API Key 余量、计费额度、模型列表）
+  const consoleUrlMap: Record<string, string> = {
+    dashscope: 'https://bailian.console.aliyun.com/?tab=model&p=1',
+    openai: 'https://platform.openai.com/api-keys',
+    deepseek: 'https://platform.deepseek.com/api_keys',
+    zhipu: 'https://console.bigmodel.cn/apiKeys',
+    tencent: 'https://console.cloud.tencent.com/cam/capi',
+    tokenhub: 'https://console.cloud.tencent.com/llm/tokenhub',
+    volcengine: 'https://console.volcengine.com/ark',
+    ollama: '',
+    anthropic: 'https://console.anthropic.com/settings/keys',
+    custom: ''
+  }
+
+  function consoleUrl(provider: string): string {
+    return consoleUrlMap[provider] || ''
   }
 
   const pub = ref<SystemConfig | null>(null)
