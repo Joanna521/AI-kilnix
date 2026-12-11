@@ -152,16 +152,24 @@
                 </button>
               </div>
               <div v-if="card.models?.length" class="flex flex-wrap gap-1">
-                <button v-for="(m, mi) in card.models" :key="m"
-                  class="group px-2 py-0.5 rounded text-[11px] font-mono border transition inline-flex items-center gap-1"
-                  :class="card.model === m
-                    ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200'
-                    : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500'"
-                  @click="card.model = m" :title="'设为主用模型 · 点击 × 删除'">
-                  {{ m }}
-                  <X class="w-3 h-3 opacity-0 group-hover:opacity-70 hover:!opacity-100 hover:text-red-400"
-                    @click.stop="removeModel(card, mi)" />
-                </button>
+                <template v-for="(m, mi) in card.models" :key="m">
+                  <button
+                    class="group px-2 py-0.5 rounded text-[11px] font-mono border transition inline-flex items-center gap-1"
+                    :class="card.model === m
+                      ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200'
+                      : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500'"
+                    @click="card.model = m" :title="'设为主用模型 · 点击 × 删除'">
+                    {{ m }}
+                    <X class="w-3 h-3 opacity-0 group-hover:opacity-70 hover:!opacity-100 hover:text-red-400"
+                      @click.stop="removeModel(card, mi)" />
+                  </button>
+                  <a v-if="modelDetailUrl(card.provider, m)"
+                    :href="modelDetailUrl(card.provider, m)" target="_blank" rel="noopener"
+                    class="px-1.5 py-0.5 rounded text-[10px] text-slate-600 hover:text-indigo-300 hover:bg-indigo-500/10 transition inline-flex items-center gap-0.5"
+                    :title="`${m} 官网详情页`">
+                    <ExternalLink class="w-3 h-3" />
+                  </a>
+                </template>
               </div>
               <div v-else class="text-[11px] text-slate-600">暂无模型，请手动添加（管理员负责维护可用的模型 ID）</div>
             </div>
@@ -248,6 +256,35 @@
 
   function consoleUrl(provider: string): string {
     return consoleUrlMap[provider] || ''
+  }
+
+  // 模型详情页（per-provider, per-model）。无专属详情页的返回空。
+  // dashscope 例: https://bailian.console.aliyun.com/cn-beijing/model/market/detail/qwen4-max?serviceSite=asia-pacific-china
+  // openai 例:   https://platform.openai.com/docs/models/gpt-4o
+  function modelDetailUrl(provider: string, modelId: string): string {
+    if (!modelId) return ''
+    switch (provider) {
+      case 'dashscope':
+        return `https://bailian.console.aliyun.com/cn-beijing/model/market/detail/${encodeURIComponent(modelId)}?serviceSite=asia-pacific-china`
+      case 'openai':
+        // GPT-4 系列短横线; o 系列短横线; 普通型号直接原样
+        const slug = modelId.toLowerCase().replace(/\./g, '-')
+        return `https://platform.openai.com/docs/models/${slug}`
+      case 'deepseek':
+        return `https://platform.deepseek.com/docs`
+      case 'volcengine':
+        return `https://console.volcengine.com/ark/region:ark+cn-beijing/model?keyword=${encodeURIComponent(modelId)}`
+      case 'zhipu':
+        return `https://open.bigmodel.cn/dev/howuse/glm`
+      case 'anthropic':
+        return `https://docs.anthropic.com/en/docs/about-claude/models`
+      case 'tokenhub':
+        return `https://console.cloud.tencent.com/llm/tokenhub/models`
+      case 'tencent':
+        return `https://console.cloud.tencent.com/hunyuan/model`
+      default:
+        return ''
+    }
   }
 
   const pub = ref<SystemConfig | null>(null)
